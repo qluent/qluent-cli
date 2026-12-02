@@ -1,0 +1,275 @@
+"""Catalog source commands: `qluent catalog pull`, `validate` and `push`.
+
+`qluent catalog` on its own shows the vocabulary an agent authors plans
+against. These work on the catalog itself -- the document a project owner
+edits -- so it can live as a file in a repository: pull it, change it in a
+pull request, check it in CI, push it on merge.
+
+The file is opaque here. The backend parses and validates it, so what a check
+in CI accepts is exactly what a push will accept.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import click
+import httpx
+
+from qluent_cli.client import QluentClient
+from qluent_cli.config import load_config
+from qluent_cli.rendering import Result, render
+
+DEFAULT_CATALOG_FILE = "query_catalog.yml"
+CONTRACT_KIND = "catalog_source"
+
+# The backend stores the summary in a 54-character column.
+MAX_SUMMARY_LENGTH = 54
+FALLBACK_SUMMARY = "Push from qluent CLI"
+
+_REMEDIATION_HINTS = {
+    "OWNER_REQUIRED": (
+        "The catalog source is for project owners: set QLUENT_USER_EMAIL (or "
+        "`qluent config`) to an owner of this project."
+    ),
+    "CATALOG_CONFLICT": (
+        "Someone saved the catalog after the version this push was based on. "
+        "Run `qluent catalog pull` to see what is live, bring that change into "
+        "your file, and push again."
+    ),
+    "CATALOG_INVALID": (
+        "Run `qluent catalog validate` for the full list. To push it anyway, "
+        "pass --allow-invalid."
+    ),
+}
+
+
+def _fail(payload: dict[str, Any], default_message: str) -> click.ClickException:
+    code = payload.get("error_code") or "CATALOG_SOURCE_ERROR"
+    message = f"{code}: {payload.get('error') or default_message}"
+    hint = _REMEDIATION_HINTS.get(code)
+    if hint:
+        message = f"{message}\n{hint}"
+    return click.ClickException(message)
+
+
+def _call(request, *args, **kwargs) -> dict[str, Any]:
+    """Run a client call, turning transport and server failures into one
+    readable error. Refusals the backend explains come back as payloads."""
+    try:
+        return request(*args, **kwargs)
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in (404, 405):
+            raise click.ClickException(
+                "This Qluent backend does not serve the catalog source yet "
+                f"(HTTP {status})."
+            ) from exc
+        raise click.ClickException(
+            f"API error {status}: {exc.response.text[:500]}"
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise click.ClickException(f"Could not reach the Qluent API: {exc}") from exc
+
+
+def _read_catalog_file(path: str) -> str:
+    file = Path(path)
+    if not file.is_file():
+        raise click.ClickException(
+            f"{path} does not exist. Run `qluent catalog pull` to create it."
+        )
+    text = file.read_text(encoding="utf-8")
+    if not text.strip():
+        raise click.ClickException(f"{path} is empty.")
+    return text
+
+
+def _git_summary(path: str) -> str | None:
+    """`git <sha>: <subject>` for the commit checked out around ``path``.
+
+    The summary is what the catalog's history shows for this version, so the
+    commit is the most useful thing to put there. ``None`` outside a
+    repository, or when git is not installed.
+    """
+    directory = Path(path).resolve().parent
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(directory), "log", "-1", "--format=%h%x09%s"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or "\t" not in result.stdout:
+        return None
+    sha, subject = result.stdout.strip().split("\t", 1)
+    return f"git {sha}: {subject}" if subject else f"git {sha}"
+
+
+def _fit_summary(summary: str) -> str:
+    summary = " ".join(summary.split())
+    if len(summary) <= MAX_SUMMARY_LENGTH:
+        return summary
+    return summary[: MAX_SUMMARY_LENGTH - 1].rstrip() + "…"
+
+
+@click.command("pull")
+@click.option(
+    "--output",
+    "-o",
+    "output",
+    default=DEFAULT_CATALOG_FILE,
+    show_default=True,
+    help="File to write the catalog to. Use - for stdout.",
+)
+@click.option("--json-output", "as_json", is_flag=True, help="Output raw JSON")
+def pull(output: str, as_json: bool) -> None:
+    """Write the project's live catalog to a file.
+
+    The file is the catalog as the editor shows it. Commit it, change it in a
+    pull request, and deploy it with `qluent catalog push`.
+    """
+    client = QluentClient(load_config())
+    payload = _call(client.get_catalog_source)
+    if not payload.get("success", False):
+        raise _fail(payload, "could not read the catalog")
+
+    section = payload.get("section") or ""
+    if not section.strip():
+        raise click.ClickException("This project has no catalog yet.")
+
+    version_id = payload.get("version_id")
+    if output == "-":
+        click.echo(section, nl=not section.endswith("\n"))
+        return
+
+    try:
+        Path(output).write_text(section, encoding="utf-8")
+    except OSError as exc:
+        raise click.ClickException(f"Could not write {output}: {exc}") from exc
+    contract = {
+        "status": "ok",
+        "contract_kind": CONTRACT_KIND,
+        "file": output,
+        "version_id": version_id,
+        "from_build_config": bool(payload.get("from_build_config")),
+    }
+    version = f"version {version_id}" if version_id is not None else "no version yet"
+    render(
+        Result(json_payload=contract, human=f"Wrote {output} (catalog {version})."),
+        as_json=as_json,
+    )
+
+
+@click.command("validate")
+@click.argument("file", default=DEFAULT_CATALOG_FILE)
+@click.option("--json-output", "as_json", is_flag=True, help="Output raw JSON")
+@click.pass_context
+def validate(ctx: click.Context, file: str, as_json: bool) -> None:
+    """Check a catalog file without saving it.
+
+    Runs the file through the same loader and checks a push does. Exits 1 when
+    it has problems, so it can gate a pull request.
+    """
+    section = _read_catalog_file(file)
+    client = QluentClient(load_config())
+    payload = _call(client.validate_catalog_source, section)
+    if not payload.get("success", False):
+        raise _fail(payload, "could not validate the catalog")
+
+    problems = list(payload.get("problems") or [])
+    contract = {
+        "status": "ok" if not problems else "invalid",
+        "contract_kind": CONTRACT_KIND,
+        "file": file,
+        "loads_cleanly": not problems,
+        "problems": problems,
+    }
+
+    def human() -> str:
+        if not problems:
+            return f"{file} is valid."
+        lines = [f"{file} has {len(problems)} problem(s):"]
+        lines.extend(f"  - {problem}" for problem in problems)
+        return "\n".join(lines)
+
+    render(Result(json_payload=contract, human=human), as_json=as_json)
+    if problems:
+        ctx.exit(1)
+
+
+@click.command("push")
+@click.argument("file", default=DEFAULT_CATALOG_FILE)
+@click.option(
+    "--summary",
+    default=None,
+    help="What changed, for the catalog's history (54 characters). Defaults "
+    "to the current git commit.",
+)
+@click.option(
+    "--base-version",
+    type=int,
+    default=None,
+    help="The catalog version the file was edited from. The push is refused "
+    "when that is no longer the live one. Defaults to whatever is live now, "
+    "which replaces any change made in the app since the file was pulled.",
+)
+@click.option(
+    "--allow-invalid",
+    is_flag=True,
+    help="Push a catalog that has validation problems.",
+)
+@click.option("--json-output", "as_json", is_flag=True, help="Output raw JSON")
+def push(
+    file: str,
+    summary: str | None,
+    base_version: int | None,
+    allow_invalid: bool,
+    as_json: bool,
+) -> None:
+    """Make a catalog file the project's live catalog.
+
+    Saved as a new version in the catalog's history, the same as a save from
+    the editor. A catalog with validation problems is refused unless
+    --allow-invalid is passed. Pushing the catalog that is already live does
+    nothing.
+    """
+    section = _read_catalog_file(file)
+    client = QluentClient(load_config())
+
+    if base_version is None:
+        live = _call(client.get_catalog_source)
+        if not live.get("success", False):
+            raise _fail(live, "could not read the catalog")
+        base_version = live.get("version_id")
+
+    payload = _call(
+        client.save_catalog_source,
+        section,
+        summary=_fit_summary(summary or _git_summary(file) or FALLBACK_SUMMARY),
+        base_version_id=base_version,
+        allow_invalid=allow_invalid,
+    )
+    if not payload.get("success", False):
+        raise _fail(payload, "could not save the catalog")
+
+    unchanged = bool(payload.get("unchanged"))
+    version_id = payload.get("version_id")
+    contract = {
+        "status": "ok",
+        "contract_kind": CONTRACT_KIND,
+        "file": file,
+        "version_id": version_id,
+        "unchanged": unchanged,
+    }
+    human = (
+        f"{file} is already the live catalog (version {version_id}); "
+        "nothing to push."
+        if unchanged
+        else f"Pushed {file}: catalog version {version_id} is live."
+    )
+    render(Result(json_payload=contract, human=human), as_json=as_json)

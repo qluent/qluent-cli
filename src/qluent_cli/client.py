@@ -493,6 +493,60 @@ class QluentClient:
         resp.raise_for_status()
         return resp.json()
 
+    # Statuses the catalog source endpoints use to refuse a request with an
+    # explanation (not a catalog, not an owner, moved on, has problems). They
+    # are returned as payloads so the command can show the backend's reason.
+    _CATALOG_SOURCE_REFUSALS = (400, 403, 409, 422)
+
+    def _catalog_source_payload(self, resp: httpx.Response) -> dict[str, Any]:
+        if resp.status_code in self._CATALOG_SOURCE_REFUSALS:
+            try:
+                payload = resp.json()
+            except ValueError:
+                payload = None
+            if isinstance(payload, dict) and payload.get("error_code"):
+                return payload
+        resp.raise_for_status()
+        return resp.json()
+
+    def get_catalog_source(self) -> dict[str, Any]:
+        """Fetch the project's catalog as its owners edit it, plus its version."""
+        resp = self._client.get(
+            f"{self._base}/query-catalog/source/",
+            params={"user_email": self._config.user_email},
+        )
+        return self._catalog_source_payload(resp)
+
+    def validate_catalog_source(self, section: str) -> dict[str, Any]:
+        """Check a catalog document without saving it."""
+        resp = self._client.post(
+            f"{self._base}/query-catalog/source/validate/",
+            params={"user_email": self._config.user_email},
+            json={"section": section},
+        )
+        return self._catalog_source_payload(resp)
+
+    def save_catalog_source(
+        self,
+        section: str,
+        *,
+        summary: str,
+        base_version_id: int | None,
+        allow_invalid: bool = False,
+    ) -> dict[str, Any]:
+        """Save a catalog document as the project's new live version."""
+        resp = self._client.put(
+            f"{self._base}/query-catalog/source/",
+            params={"user_email": self._config.user_email},
+            json={
+                "section": section,
+                "summary": summary,
+                "base_version_id": base_version_id,
+                "allow_invalid": allow_invalid,
+            },
+        )
+        return self._catalog_source_payload(resp)
+
     def execute_plan(
         self,
         plan: dict[str, Any],

@@ -92,6 +92,20 @@ emits the documented JSON contract in `docs/tree_query_contract.schema.json`. Th
 contract separates returned metric facts from agent interpretation and attaches
 unit, grain, window, and provenance metadata to every metric value.
 
+## Catalog in a repository
+
+A project owner can keep the query catalog as a file in a repository, review
+changes to it in pull requests, and deploy it from CI:
+
+```bash
+qluent catalog pull       # write the live catalog to query_catalog.yml
+qluent catalog validate   # check the file; exits 1 when it has problems
+qluent catalog push       # make the file the live catalog
+```
+
+See [docs/catalog-in-git.md](docs/catalog-in-git.md) for what a push does and a
+GitHub Actions workflow.
+
 ## MCP Server (Codex CLI, Cursor, Continue, Zed, Claude Code)
 
 `qluent mcp serve` runs an MCP stdio server that exposes the qluent client as

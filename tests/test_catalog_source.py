@@ -326,9 +326,15 @@ def test_git_summary_reads_the_commit_around_the_file(tmp_path):
             check=True,
             capture_output=True,
             # The inherited environment, so git is found wherever the shell
-            # finds it; only identity and config are pinned.
+            # finds it; only identity and config are pinned. Without the
+            # variables that point git at another repository, which are set
+            # when the suite runs from a git hook and would override -C.
             env={
-                **os.environ,
+                **{
+                    name: value
+                    for name, value in os.environ.items()
+                    if name not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+                },
                 "GIT_AUTHOR_NAME": "t",
                 "GIT_AUTHOR_EMAIL": "t@example.com",
                 "GIT_COMMITTER_NAME": "t",

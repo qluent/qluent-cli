@@ -34,6 +34,10 @@ _REMEDIATION_HINTS = {
         "The catalog source is for project owners: set QLUENT_USER_EMAIL (or "
         "`qluent config`) to an owner of this project."
     ),
+    "CATALOG_NOT_MANAGED_FROM_REPOSITORY": (
+        "See docs/catalog-in-git.md, \"Getting started\", for handing the "
+        "catalog over. `qluent catalog pull` and `validate` work without it."
+    ),
     "CATALOG_CONFLICT": (
         "Someone saved the catalog after the version this push was based on. "
         "Run `qluent catalog pull` to see what is live, bring that change into "
@@ -216,7 +220,7 @@ def validate(ctx: click.Context, file: str, as_json: bool) -> None:
     default=None,
     help="The catalog version the file was edited from. The push is refused "
     "when that is no longer the live one. Defaults to whatever is live now, "
-    "which replaces any change made in the app since the file was pulled.",
+    "which is the last push once the catalog is managed from a repository.",
 )
 @click.option(
     "--allow-invalid",

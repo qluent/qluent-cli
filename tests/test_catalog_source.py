@@ -272,6 +272,22 @@ def test_push_conflict_fails_and_says_what_to_do(wired):
     assert "qluent catalog pull" in result.output
 
 
+def test_push_before_the_catalog_is_handed_over_says_how(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.saved = {
+        "success": False,
+        "error_code": "CATALOG_NOT_MANAGED_FROM_REPOSITORY",
+        "error": "This project's catalog is edited in the app.",
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "push"])
+
+    assert result.exit_code != 0
+    assert "CATALOG_NOT_MANAGED_FROM_REPOSITORY" in result.output
+    assert "edited in the app" in result.output
+    assert "docs/catalog-in-git.md" in result.output
+
+
 def test_push_of_an_invalid_catalog_fails_unless_allowed(wired):
     (wired / "query_catalog.yml").write_text(CATALOG)
     FakeClient.saved = {

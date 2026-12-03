@@ -66,7 +66,7 @@ platform and nowhere else:
 
 | Artifact | Runner |
 | --- | --- |
-| `qluent-darwin-arm64` | `macos-14` |
+| `qluent-darwin-arm64` | `macos-15` |
 | `qluent-darwin-x64` | `macos-15-intel` |
 | `qluent-linux-x64` | `ubuntu-latest` |
 | `qluent-linux-arm64` | `ubuntu-24.04-arm` |

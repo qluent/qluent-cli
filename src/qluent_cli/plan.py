@@ -134,8 +134,8 @@ def catalog(ctx: click.Context, as_json: bool) -> None:
     output additionally carries the QueryPlan JSON schema (`plan_schema`).
 
     The subcommands work on the catalog itself rather than its vocabulary:
-    `pull` writes it to a file, `validate` checks a file, `push` makes a file
-    the live catalog.
+    `pull` writes it to a file, `status` says whether a file is the live
+    catalog, `validate` checks a file, `push` makes a file the live catalog.
     """
     if ctx.invoked_subcommand is not None:
         return
@@ -161,6 +161,7 @@ def catalog(ctx: click.Context, as_json: bool) -> None:
 
 
 catalog.add_command(catalog_source.pull)
+catalog.add_command(catalog_source.status)
 catalog.add_command(catalog_source.validate)
 catalog.add_command(catalog_source.push)
 

@@ -133,6 +133,79 @@ def test_pull_by_a_non_owner_says_who_may(wired):
     assert "QLUENT_USER_EMAIL" in result.output
 
 
+# --- status -----------------------------------------------------------------
+
+
+def test_status_says_the_file_is_the_live_catalog(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.validation = {
+        "success": True,
+        "loads_cleanly": True,
+        "problems": [],
+        "matches_live": True,
+        "live_version_id": 39,
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "status"])
+
+    assert result.exit_code == 0, result.output
+    assert "is the live catalog (version 39)" in result.output
+    assert FakeClient.calls == [("validate", CATALOG)]
+
+
+def test_status_says_the_file_differs_without_failing(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.validation = {
+        "success": True,
+        "loads_cleanly": True,
+        "problems": [],
+        "matches_live": False,
+        "live_version_id": 39,
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "status", "--json-output"])
+
+    # A difference is an answer, not a failure: the file differs every time
+    # someone is part-way through a change.
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {
+        "status": "ok",
+        "contract_kind": "catalog_source",
+        "file": "query_catalog.yml",
+        "matches_live": False,
+        "live_version_id": 39,
+    }
+
+
+def test_status_on_a_backend_that_does_not_compare_says_so(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.validation = {"success": True, "loads_cleanly": True, "problems": []}
+
+    result = CliRunner().invoke(cli, ["catalog", "status"])
+
+    # Not "differs": an older backend has not compared anything.
+    assert result.exit_code != 0
+    assert "does not say whether a catalog is the live one" in result.output
+
+
+def test_validate_passes_the_comparison_on_when_the_backend_makes_it(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.validation = {"success": True, "loads_cleanly": True, "problems": []}
+    without = CliRunner().invoke(cli, ["catalog", "validate", "--json-output"])
+    FakeClient.validation = {
+        "success": True,
+        "loads_cleanly": True,
+        "problems": [],
+        "matches_live": True,
+        "live_version_id": 39,
+    }
+    with_it = CliRunner().invoke(cli, ["catalog", "validate", "--json-output"])
+
+    assert "matches_live" not in json.loads(without.output)
+    assert json.loads(with_it.output)["matches_live"] is True
+    assert json.loads(with_it.output)["live_version_id"] == 39
+
+
 # --- validate ---------------------------------------------------------------
 
 

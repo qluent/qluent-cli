@@ -19,15 +19,37 @@ Each takes a file path if yours is not `query_catalog.yml`
 
 ## Getting started
 
-```bash
-cd your-repo
-qluent catalog pull
-git add query_catalog.yml
-git commit -m "Add the Qluent query catalog"
-```
+A catalog has one place it is changed: the app, or a repository. It starts
+with the app, and `qluent catalog push` is refused until a project owner hands
+it over. `pull` and `validate` work either way, so set the repository up first.
 
-From here, change the file in a branch, open a pull request, and let CI check
-and deploy it.
+1. Put the catalog in the repository:
+
+   ```bash
+   cd your-repo
+   qluent catalog pull
+   git add query_catalog.yml
+   git commit -m "Add the Qluent query catalog"
+   ```
+
+2. Hand the catalog over. In the app, a project owner adds this to the
+   project's build configuration:
+
+   ```yaml
+   project_parameters:
+     catalog_source: repository
+   ```
+
+   From then on the app shows the catalog without saving it: it can still be
+   explored and drafted against there, and a draft is copied into the
+   repository rather than saved. To give the catalog back to the app, remove
+   the setting.
+
+3. Change the file in a branch, open a pull request, and let CI check and
+   deploy it.
+
+If anything was saved in the app between steps 1 and 2, run `qluent catalog
+pull` again and commit the difference before the first push.
 
 ## What a push does
 
@@ -40,11 +62,10 @@ at the repository. Use `--summary` to write your own.
   pull request that passes will deploy. `--allow-invalid` pushes it anyway.
 - **Pushing the live catalog does nothing.** No version is made, and the
   command says so.
-- **A push replaces what is live.** By default it is based on whatever version
-  is live at that moment, so a change someone made in the app after your last
-  `pull` is overwritten. If the repository is where the catalog is kept, that
-  is what you want; make changes there, not in the app. To have the push
-  refused instead, pass the version your file came from:
+- **A push replaces what is live.** It is based on whatever version is live
+  at that moment. Once the catalog is handed over the app no longer saves it,
+  so the live version is always the last push. To have a push refused unless
+  the live version is the one you expect, pass it:
   `qluent catalog push --base-version 23`.
 
 ## GitHub Actions

@@ -49,22 +49,82 @@ at the repository. Use `--summary` to write your own.
 
 ## GitHub Actions
 
-Check the catalog on every pull request that touches it, and deploy it when
-the change reaches `main`:
+The API key can replace the project's catalog, so the workflows are set up to
+keep it away from code that has not been reviewed. Two rules do that:
+
+- **The check runs on `pull_request_target`, not `pull_request`.** A
+  `pull_request` job runs the workflow file from the pull request itself, so
+  anyone who can open one could rewrite the job to print the key.
+  `pull_request_target` runs the workflow file from your default branch, which
+  a pull request cannot change. It reads `query_catalog.yml` from the pull
+  request as a file and runs nothing else from it.
+- **The deploy takes the key from a protected environment.** Create an
+  environment (below it is called `qluent`), restrict it to your default
+  branch, and store `QLUENT_API_KEY` there as an environment secret rather
+  than a repository secret.
+
+The check uses the same environment. A `pull_request_target` job runs on the
+base branch's ref, so the rule that limits the environment to your default
+branch admits it for pull requests into that branch, and nothing else.
+
+If you would rather no pull request job held the key at all, leave the check
+out. A deploy is still safe without it: `qluent catalog push` refuses a catalog
+with problems, and the catalog that was live stays live.
+
+`.github/workflows/qluent-catalog-check.yml`:
 
 ```yaml
-name: Qluent catalog
+name: Qluent catalog check
 
 on:
-  pull_request:
+  pull_request_target:
     paths: [query_catalog.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    # Pull requests from forks are not checked: they would spend your API
+    # quota on anyone's request.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    environment: qluent
+    env:
+      QLUENT_API_KEY: ${{ secrets.QLUENT_API_KEY }}
+      QLUENT_PROJECT_UUID: ${{ vars.QLUENT_PROJECT_UUID }}
+      QLUENT_USER_EMAIL: ${{ vars.QLUENT_USER_EMAIL }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install -g @qluent/cli
+      # The only thing taken from the pull request is this file, as data.
+      # Do not add steps here that run scripts from the checkout.
+      - run: qluent catalog validate
+```
+
+`.github/workflows/qluent-catalog-deploy.yml`:
+
+```yaml
+name: Qluent catalog deploy
+
+on:
   push:
     branches: [main]
     paths: [query_catalog.yml]
 
+permissions:
+  contents: read
+
 jobs:
-  catalog:
+  deploy:
     runs-on: ubuntu-latest
+    environment: qluent
     env:
       QLUENT_API_KEY: ${{ secrets.QLUENT_API_KEY }}
       QLUENT_PROJECT_UUID: ${{ vars.QLUENT_PROJECT_UUID }}
@@ -75,18 +135,12 @@ jobs:
         with:
           node-version: 22
       - run: npm install -g @qluent/cli
-
-      - name: Check the catalog
-        run: qluent catalog validate
-
-      - name: Deploy the catalog
-        if: github.event_name == 'push'
-        run: qluent catalog push
+      - run: qluent catalog push
 ```
 
-`QLUENT_API_KEY` is a project API key; keep it in a secret. `QLUENT_USER_EMAIL`
-must be an owner of the project. Set `QLUENT_API_URL` as well if your project
-is not on the default Qluent API.
+`QLUENT_USER_EMAIL` must be an owner of the project. Set `QLUENT_API_URL` as
+well if your project is not on the default Qluent API.
 
-Pull requests from forks do not receive secrets, so the check cannot run for
-them.
+Whoever can change workflow files on your default branch can still use the
+key, as with any deploy secret. Protect that branch, and require review for
+changes under `.github/workflows/`.

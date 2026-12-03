@@ -250,7 +250,11 @@ def push(
     payload = _call(
         client.save_catalog_source,
         section,
-        summary=_fit_summary(summary or _git_summary(file) or FALLBACK_SUMMARY),
+        # Stripped before choosing: a blank --summary is no summary, and must
+        # fall through to the commit rather than label the version with nothing.
+        summary=_fit_summary(
+            (summary or "").strip() or _git_summary(file) or FALLBACK_SUMMARY
+        ),
         base_version_id=base_version,
         allow_invalid=allow_invalid,
     )

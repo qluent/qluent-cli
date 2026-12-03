@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from typing import Any
 
@@ -103,7 +104,8 @@ def test_pull_to_stdout_prints_only_the_catalog(wired):
     result = CliRunner().invoke(cli, ["catalog", "pull", "-o", "-"])
 
     assert result.exit_code == 0
-    assert result.output == CATALOG
+    # stdout specifically: `pull -o - > file` must produce the catalog.
+    assert result.stdout == CATALOG
     assert not (wired / "query_catalog.yml").exists()
 
 
@@ -154,15 +156,17 @@ def test_validate_lists_problems_and_exits_1(wired):
 
     result = CliRunner().invoke(cli, ["catalog", "validate"])
 
+    problems = FakeClient.validation["problems"]
     assert result.exit_code == 1
     assert "2 problem(s)" in result.output
-    assert "unknown column 'absent'" in result.output
+    for problem in problems:
+        assert problem in result.output
 
     as_json = CliRunner().invoke(cli, ["catalog", "validate", "--json-output"])
     assert as_json.exit_code == 1
     payload = json.loads(as_json.output)
     assert payload["status"] == "invalid"
-    assert len(payload["problems"]) == 2
+    assert payload["problems"] == problems
 
 
 def test_validate_without_a_file_points_at_pull(wired):
@@ -178,6 +182,12 @@ def test_validate_without_a_file_points_at_pull(wired):
 
 def test_push_bases_itself_on_the_live_version(wired):
     (wired / "query_catalog.yml").write_text(CATALOG)
+    # What is live is not what is being pushed, so this is a real save.
+    FakeClient.source = {
+        "success": True,
+        "section": CATALOG.replace("count_rows", "count_distinct"),
+        "version_id": 23,
+    }
 
     result = CliRunner().invoke(cli, ["catalog", "push"])
 
@@ -222,6 +232,18 @@ def test_push_summary_defaults_to_the_commit_and_fits_the_column(wired, monkeypa
     assert summary.startswith("git 3ee8369: Count delivered orders")
     assert summary.endswith("…")
     assert len(summary) <= 54
+
+
+def test_push_with_a_blank_summary_falls_back_to_the_commit(wired, monkeypatch):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    monkeypatch.setattr(
+        catalog_source, "_git_summary", lambda path: "git 3ee8369: Add orders"
+    )
+
+    result = CliRunner().invoke(cli, ["catalog", "push", "--summary", "   "])
+
+    assert result.exit_code == 0, result.output
+    assert _saves()[0]["summary"] == "git 3ee8369: Add orders"
 
 
 def test_push_of_the_live_catalog_says_nothing_changed(wired):
@@ -303,14 +325,16 @@ def test_git_summary_reads_the_commit_around_the_file(tmp_path):
             ["git", "-C", str(tmp_path), *args],
             check=True,
             capture_output=True,
+            # The inherited environment, so git is found wherever the shell
+            # finds it; only identity and config are pinned.
             env={
+                **os.environ,
                 "GIT_AUTHOR_NAME": "t",
                 "GIT_AUTHOR_EMAIL": "t@example.com",
                 "GIT_COMMITTER_NAME": "t",
                 "GIT_COMMITTER_EMAIL": "t@example.com",
-                "GIT_CONFIG_GLOBAL": "/dev/null",
-                "GIT_CONFIG_SYSTEM": "/dev/null",
-                "PATH": "/usr/bin:/bin:/usr/local/bin",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_SYSTEM": os.devnull,
             },
         )
 

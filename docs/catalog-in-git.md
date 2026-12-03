@@ -10,6 +10,7 @@ Three commands do the work. All of them need the configured user
 
 ```bash
 qluent catalog pull                 # write the live catalog to query_catalog.yml
+qluent catalog status               # is the file the live catalog?
 qluent catalog validate             # check the file; exits 1 when it has problems
 qluent catalog push                 # make the file the live catalog
 ```
@@ -50,6 +51,23 @@ it over. `pull` and `validate` work either way, so set the repository up first.
 
 If anything was saved in the app between steps 1 and 2, run `qluent catalog
 pull` again and commit the difference before the first push.
+
+## Is the file what is live?
+
+```bash
+qluent catalog status
+```
+
+It answers whether the file and the live catalog are the same catalog, and
+names the live version. Run it before changing the file: if they differ and
+you have changed nothing, the live catalog was changed somewhere else, and
+pushing your file would undo that.
+
+Do not answer this by pulling a copy and comparing the two files. The order of
+a catalog's items, its comments and its layout are not stored, so a pulled
+copy can read differently from your file while being the same catalog. The
+two files match as text only when yours happens to be written exactly as the
+backend writes it. `status` compares what the catalog says.
 
 ## What a push does
 

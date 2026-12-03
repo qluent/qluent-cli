@@ -1,4 +1,4 @@
-"""Catalog source commands: `qluent catalog pull`, `validate` and `push`.
+"""Catalog source commands: `qluent catalog pull`, `status`, `validate` and `push`.
 
 `qluent catalog` on its own shows the vocabulary an agent authors plans
 against. These work on the catalog itself -- the document a project owner
@@ -169,6 +169,50 @@ def pull(output: str, as_json: bool) -> None:
     )
 
 
+@click.command("status")
+@click.argument("file", default=DEFAULT_CATALOG_FILE)
+@click.option("--json-output", "as_json", is_flag=True, help="Output raw JSON")
+def status(file: str, as_json: bool) -> None:
+    """Say whether a catalog file is the project's live catalog.
+
+    Compared as content, by the backend: the order of the catalog's items,
+    comments and layout do not count. Run it before changing the file. When it
+    differs and you have changed nothing, the live catalog was changed
+    somewhere else, and pushing the file would undo that.
+
+    Use this rather than comparing the file with a pulled copy. The two can
+    read differently while being the same catalog, because the order of
+    items, comments and layout are not stored.
+    """
+    section = _read_catalog_file(file)
+    client = QluentClient(load_config())
+    payload = _call(client.validate_catalog_source, section)
+    if not payload.get("success", False):
+        raise _fail(payload, "could not compare the catalog")
+    if "matches_live" not in payload:
+        raise click.ClickException(
+            "This Qluent backend does not say whether a catalog is the live "
+            "one yet; it needs a newer backend. Nothing was compared."
+        )
+
+    matches = bool(payload["matches_live"])
+    version_id = payload.get("live_version_id")
+    contract = {
+        "status": "ok",
+        "contract_kind": CONTRACT_KIND,
+        "file": file,
+        "matches_live": matches,
+        "live_version_id": version_id,
+    }
+    version = f"version {version_id}" if version_id is not None else "no version yet"
+    human = (
+        f"{file} is the live catalog ({version})."
+        if matches
+        else f"{file} differs from the live catalog ({version})."
+    )
+    render(Result(json_payload=contract, human=human), as_json=as_json)
+
+
 @click.command("validate")
 @click.argument("file", default=DEFAULT_CATALOG_FILE)
 @click.option("--json-output", "as_json", is_flag=True, help="Output raw JSON")
@@ -193,6 +237,11 @@ def validate(ctx: click.Context, file: str, as_json: bool) -> None:
         "loads_cleanly": not problems,
         "problems": problems,
     }
+    # Only a backend that makes the comparison says so; an older one is not
+    # reported as "differs".
+    if "matches_live" in payload:
+        contract["matches_live"] = bool(payload["matches_live"])
+        contract["live_version_id"] = payload.get("live_version_id")
 
     def human() -> str:
         if not problems:

@@ -123,7 +123,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - run: npm install -g @qluent/cli
+      - run: npm install -g @qluent/cli --allow-scripts=@qluent/cli
       # The only thing taken from the pull request is this file, as data.
       # Do not add steps here that run scripts from the checkout.
       - run: qluent catalog validate
@@ -155,7 +155,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - run: npm install -g @qluent/cli
+      - run: npm install -g @qluent/cli --allow-scripts=@qluent/cli
       - run: qluent catalog push
 ```
 

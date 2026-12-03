@@ -176,7 +176,7 @@ make smoke    # build plus an end-to-end smoke test
 Then verify a published release before announcing it:
 
 ```bash
-npm install -g @qluent/cli
+npm install -g @qluent/cli --allow-scripts=@qluent/cli
 qluent --version
 ```
 

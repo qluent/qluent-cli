@@ -17,7 +17,7 @@ jobs:
       # runs `npm install -g @qluent/cli` and postinstall 404s.
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             artifact-pattern: "qluent-darwin-arm64*"
           # Intel macOS. `macos-13` was retired in December 2025; this label
           # is the supported x86_64 image and is available until August 2027,

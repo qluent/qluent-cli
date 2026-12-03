@@ -180,8 +180,9 @@ def status(file: str, as_json: bool) -> None:
     differs and you have changed nothing, the live catalog was changed
     somewhere else, and pushing the file would undo that.
 
-    Use this rather than comparing the file with a pulled copy. The two read
-    differently after any push, because the order of items is not stored.
+    Use this rather than comparing the file with a pulled copy. The two can
+    read differently while being the same catalog, because the order of
+    items, comments and layout are not stored.
     """
     section = _read_catalog_file(file)
     client = QluentClient(load_config())

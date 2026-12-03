@@ -65,8 +65,9 @@ pushing your file would undo that.
 
 Do not answer this by pulling a copy and comparing the two files. The order of
 a catalog's items, its comments and its layout are not stored, so a pulled
-copy reads differently from your file after any push, while being the same
-catalog. `status` compares what the catalog says.
+copy can read differently from your file while being the same catalog. The
+two files match as text only when yours happens to be written exactly as the
+backend writes it. `status` compares what the catalog says.
 
 ## What a push does
 

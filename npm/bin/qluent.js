@@ -10,13 +10,14 @@ const executablePath = path.join(__dirname, executableName);
 if (!fs.existsSync(executablePath)) {
   // The binary is downloaded by this package's postinstall script. npm 12
   // and later skip install scripts unless the package is allowed, which is
-  // the usual way to arrive here, so the message names the command that
-  // allows it.
+  // the usual way to arrive here, so the message leads with the command that
+  // allows it. It is not the only way: QLUENT_SKIP_DOWNLOAD=1 runs the script
+  // and downloads nothing, so the message does not claim to know which it was.
   console.error(
-    "Qluent CLI binary is missing: npm did not run this package's install step.\n" +
-      "Reinstall with:\n" +
+    "Qluent CLI binary is missing.\n" +
+      "The usual cause is npm 12 or later skipping this package's install step. Reinstall with:\n" +
       "  npm install -g @qluent/cli --allow-scripts=@qluent/cli\n" +
-      "(QLUENT_SKIP_DOWNLOAD=1 also leaves it missing; use that only in development.)"
+      "If it was installed with QLUENT_SKIP_DOWNLOAD=1, no binary was downloaded; that setting is for development only."
   );
   process.exit(1);
 }

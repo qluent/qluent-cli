@@ -10,8 +10,13 @@ This README is written for the standalone `qluent-cli` repository layout.
 The intended client install path is npm:
 
 ```bash
-npm install -g @qluent/cli
+npm install -g @qluent/cli --allow-scripts=@qluent/cli
 ```
+
+`--allow-scripts` lets the package download the `qluent` binary for your
+platform when it is installed. npm 12 and later skip that step without it,
+and `qluent` then reports that its binary is missing. Earlier npm versions
+accept the flag and run the step either way.
 
 Or without a global install:
 

@@ -6,8 +6,13 @@ Downloads must use HTTPS by default, and the installer verifies each binary agai
 ## Install
 
 ```bash
-npm install -g @qluent/cli
+npm install -g @qluent/cli --allow-scripts=@qluent/cli
 ```
+
+`--allow-scripts` lets the package download the `qluent` binary for your
+platform when it is installed. npm 12 and later skip that step without it,
+and `qluent` then reports that its binary is missing. Earlier npm versions
+accept the flag and run the step either way.
 
 ## First run
 
@@ -39,19 +44,19 @@ https://github.com/qluent/qluent-cli/releases/download/v<VERSION>/
 Override for testing or private staging:
 
 ```bash
-QLUENT_CLI_DIST_BASE_URL=https://your-staging-host npm install -g @qluent/cli
+QLUENT_CLI_DIST_BASE_URL=https://your-staging-host npm install -g @qluent/cli --allow-scripts=@qluent/cli
 ```
 
 Or point directly at one binary:
 
 ```bash
-QLUENT_CLI_BIN_URL=https://your-host/qluent-darwin-arm64 npm install -g @qluent/cli
+QLUENT_CLI_BIN_URL=https://your-host/qluent-darwin-arm64 npm install -g @qluent/cli --allow-scripts=@qluent/cli
 ```
 
 For local development only, you can allow insecure `http://` download URLs with:
 
 ```bash
-QLUENT_CLI_ALLOW_INSECURE_DOWNLOAD=1 npm install -g @qluent/cli
+QLUENT_CLI_ALLOW_INSECURE_DOWNLOAD=1 npm install -g @qluent/cli --allow-scripts=@qluent/cli
 ```
 
 ## Troubleshooting: `qluent --version` shows an older version

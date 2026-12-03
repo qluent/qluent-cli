@@ -1,0 +1,416 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from typing import Any
+
+import httpx
+import pytest
+from click.testing import CliRunner
+
+from qluent_cli import catalog_source
+from qluent_cli.client import QluentClient
+from qluent_cli.config import QluentConfig
+from qluent_cli.main import cli
+
+CATALOG = "query_catalog:\n  bases: {}\n  metrics:\n    orders: {aggregate: count_rows}\n"
+
+
+def _config() -> QluentConfig:
+    return QluentConfig(
+        api_key="qk_test",
+        api_url="https://api.example.com",
+        project_uuid="project-123",
+        user_email="owner@example.com",
+    )
+
+
+class FakeClient:
+    """Records calls; returns the canned payloads set on the class."""
+
+    source: dict[str, Any] = {}
+    validation: dict[str, Any] = {}
+    saved: dict[str, Any] = {}
+    calls: list[tuple[str, Any]] = []
+
+    def __init__(self, config: QluentConfig) -> None:
+        self.config = config
+
+    def get_catalog_source(self) -> dict[str, Any]:
+        type(self).calls.append(("get", None))
+        return dict(type(self).source)
+
+    def validate_catalog_source(self, section: str) -> dict[str, Any]:
+        type(self).calls.append(("validate", section))
+        return dict(type(self).validation)
+
+    def save_catalog_source(self, section: str, **kwargs: Any) -> dict[str, Any]:
+        type(self).calls.append(("save", {"section": section, **kwargs}))
+        return dict(type(self).saved)
+
+
+@pytest.fixture
+def wired(monkeypatch, tmp_path):
+    """The commands wired to FakeClient, run from an empty directory that is
+    not a git repository."""
+    monkeypatch.setattr(catalog_source, "load_config", _config)
+    monkeypatch.setattr(catalog_source, "QluentClient", FakeClient)
+    monkeypatch.setattr(catalog_source, "_git_summary", lambda path: None)
+    monkeypatch.chdir(tmp_path)
+    FakeClient.calls = []
+    FakeClient.source = {"success": True, "section": CATALOG, "version_id": 23}
+    FakeClient.validation = {"success": True, "loads_cleanly": True, "problems": []}
+    FakeClient.saved = {"success": True, "section": CATALOG, "version_id": 24}
+    return tmp_path
+
+
+def _saves() -> list[dict[str, Any]]:
+    return [args for name, args in FakeClient.calls if name == "save"]
+
+
+# --- pull -------------------------------------------------------------------
+
+
+def test_pull_writes_the_catalog_as_served(wired):
+    result = CliRunner().invoke(cli, ["catalog", "pull"])
+
+    assert result.exit_code == 0, result.output
+    assert (wired / "query_catalog.yml").read_text() == CATALOG
+    assert "version 23" in result.output
+
+
+def test_pull_to_another_file_and_json_output(wired):
+    result = CliRunner().invoke(
+        cli, ["catalog", "pull", "-o", "catalog/live.yml", "--json-output"]
+    )
+
+    # The directory does not exist: pull does not invent one.
+    assert result.exit_code != 0
+    assert "Could not write catalog/live.yml" in result.output
+
+    (wired / "catalog").mkdir()
+    result = CliRunner().invoke(
+        cli, ["catalog", "pull", "-o", "catalog/live.yml", "--json-output"]
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["contract_kind"] == "catalog_source"
+    assert payload["version_id"] == 23
+    assert (wired / "catalog" / "live.yml").read_text() == CATALOG
+
+
+def test_pull_to_stdout_prints_only_the_catalog(wired):
+    result = CliRunner().invoke(cli, ["catalog", "pull", "-o", "-"])
+
+    assert result.exit_code == 0
+    # stdout specifically: `pull -o - > file` must produce the catalog.
+    assert result.stdout == CATALOG
+    assert not (wired / "query_catalog.yml").exists()
+
+
+def test_pull_of_a_project_without_a_catalog_writes_nothing(wired):
+    FakeClient.source = {"success": True, "section": "", "version_id": None}
+
+    result = CliRunner().invoke(cli, ["catalog", "pull"])
+
+    assert result.exit_code != 0
+    assert "no catalog" in result.output
+    assert not (wired / "query_catalog.yml").exists()
+
+
+def test_pull_by_a_non_owner_says_who_may(wired):
+    FakeClient.source = {
+        "success": False,
+        "error_code": "OWNER_REQUIRED",
+        "error": "Only a project owner can read or change the catalog source.",
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "pull"])
+
+    assert result.exit_code != 0
+    assert "OWNER_REQUIRED" in result.output
+    assert "QLUENT_USER_EMAIL" in result.output
+
+
+# --- validate ---------------------------------------------------------------
+
+
+def test_validate_passes_a_clean_file(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+
+    result = CliRunner().invoke(cli, ["catalog", "validate"])
+
+    assert result.exit_code == 0, result.output
+    assert "is valid" in result.output
+    assert FakeClient.calls == [("validate", CATALOG)]
+
+
+def test_validate_lists_problems_and_exits_1(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.validation = {
+        "success": True,
+        "loads_cleanly": False,
+        "problems": ["metric 'gfv': unknown column 'absent'", "base 'orders': no key"],
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "validate"])
+
+    problems = FakeClient.validation["problems"]
+    assert result.exit_code == 1
+    assert "2 problem(s)" in result.output
+    for problem in problems:
+        assert problem in result.output
+
+    as_json = CliRunner().invoke(cli, ["catalog", "validate", "--json-output"])
+    assert as_json.exit_code == 1
+    payload = json.loads(as_json.output)
+    assert payload["status"] == "invalid"
+    assert payload["problems"] == problems
+
+
+def test_validate_without_a_file_points_at_pull(wired):
+    result = CliRunner().invoke(cli, ["catalog", "validate"])
+
+    assert result.exit_code != 0
+    assert "qluent catalog pull" in result.output
+    assert FakeClient.calls == []
+
+
+# --- push -------------------------------------------------------------------
+
+
+def test_push_bases_itself_on_the_live_version(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    # What is live is not what is being pushed, so this is a real save.
+    FakeClient.source = {
+        "success": True,
+        "section": CATALOG.replace("count_rows", "count_distinct"),
+        "version_id": 23,
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "push"])
+
+    assert result.exit_code == 0, result.output
+    assert "version 24 is live" in result.output
+    assert _saves() == [
+        {
+            "section": CATALOG,
+            "summary": "Push from qluent CLI",
+            "base_version_id": 23,
+            "allow_invalid": False,
+        }
+    ]
+
+
+def test_push_with_an_explicit_base_does_not_read_the_live_one(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+
+    result = CliRunner().invoke(
+        cli,
+        ["catalog", "push", "--base-version", "20", "--summary", "Add orders metric"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _ in FakeClient.calls] == ["save"]
+    assert _saves()[0]["base_version_id"] == 20
+    assert _saves()[0]["summary"] == "Add orders metric"
+
+
+def test_push_summary_defaults_to_the_commit_and_fits_the_column(wired, monkeypatch):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    monkeypatch.setattr(
+        catalog_source,
+        "_git_summary",
+        lambda path: "git 3ee8369: Count delivered orders instead of all orders placed",
+    )
+
+    result = CliRunner().invoke(cli, ["catalog", "push"])
+
+    assert result.exit_code == 0, result.output
+    summary = _saves()[0]["summary"]
+    assert summary.startswith("git 3ee8369: Count delivered orders")
+    assert summary.endswith("…")
+    assert len(summary) <= 54
+
+
+def test_push_with_a_blank_summary_falls_back_to_the_commit(wired, monkeypatch):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    monkeypatch.setattr(
+        catalog_source, "_git_summary", lambda path: "git 3ee8369: Add orders"
+    )
+
+    result = CliRunner().invoke(cli, ["catalog", "push", "--summary", "   "])
+
+    assert result.exit_code == 0, result.output
+    assert _saves()[0]["summary"] == "git 3ee8369: Add orders"
+
+
+def test_push_of_the_live_catalog_says_nothing_changed(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.saved = {"success": True, "version_id": 23, "unchanged": True}
+
+    result = CliRunner().invoke(cli, ["catalog", "push"])
+
+    assert result.exit_code == 0
+    assert "already the live catalog" in result.output
+    assert "nothing to push" in result.output
+
+
+def test_push_conflict_fails_and_says_what_to_do(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.saved = {
+        "success": False,
+        "error_code": "CATALOG_CONFLICT",
+        "error": "The catalog changed since the version this save was based on.",
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "push", "--base-version", "20"])
+
+    assert result.exit_code != 0
+    assert "CATALOG_CONFLICT" in result.output
+    assert "qluent catalog pull" in result.output
+
+
+def test_push_of_an_invalid_catalog_fails_unless_allowed(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.saved = {
+        "success": False,
+        "error_code": "CATALOG_INVALID",
+        "error": "The catalog has 1 validation problem(s) and was not saved: x",
+    }
+
+    refused = CliRunner().invoke(cli, ["catalog", "push"])
+    assert refused.exit_code != 0
+    assert "--allow-invalid" in refused.output
+    assert _saves()[0]["allow_invalid"] is False
+
+    FakeClient.saved = {"success": True, "version_id": 24}
+    allowed = CliRunner().invoke(cli, ["catalog", "push", "--allow-invalid"])
+    assert allowed.exit_code == 0, allowed.output
+    assert _saves()[1]["allow_invalid"] is True
+
+
+def test_push_of_an_empty_file_never_reaches_the_api(wired):
+    (wired / "query_catalog.yml").write_text("  \n")
+
+    result = CliRunner().invoke(cli, ["catalog", "push"])
+
+    assert result.exit_code != 0
+    assert "is empty" in result.output
+    assert FakeClient.calls == []
+
+
+def test_a_backend_without_the_endpoints_is_named_as_such(wired, monkeypatch):
+    def missing(self):
+        request = httpx.Request("GET", "https://api.example.com/x")
+        raise httpx.HTTPStatusError(
+            "not found", request=request, response=httpx.Response(404, request=request)
+        )
+
+    monkeypatch.setattr(FakeClient, "get_catalog_source", missing)
+
+    result = CliRunner().invoke(cli, ["catalog", "pull"])
+
+    assert result.exit_code != 0
+    assert "does not serve the catalog source yet" in result.output
+
+
+# --- git summary ------------------------------------------------------------
+
+
+def test_git_summary_reads_the_commit_around_the_file(tmp_path):
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(tmp_path), *args],
+            check=True,
+            capture_output=True,
+            # The inherited environment, so git is found wherever the shell
+            # finds it; only identity and config are pinned. Without the
+            # variables that point git at another repository, which are set
+            # when the suite runs from a git hook and would override -C.
+            env={
+                **{
+                    name: value
+                    for name, value in os.environ.items()
+                    if name not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+                },
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@example.com",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@example.com",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_SYSTEM": os.devnull,
+            },
+        )
+
+    file = tmp_path / "query_catalog.yml"
+    assert catalog_source._git_summary(str(file)) is None
+
+    file.write_text(CATALOG)
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "Add the orders metric")
+
+    summary = catalog_source._git_summary(str(file))
+    assert summary is not None
+    assert summary.startswith("git ")
+    assert summary.endswith(": Add the orders metric")
+
+
+# --- client -----------------------------------------------------------------
+
+
+def _client(monkeypatch, handler) -> QluentClient:
+    monkeypatch.setattr(
+        "qluent_cli.client._build_transport", lambda: httpx.MockTransport(handler)
+    )
+    return QluentClient(_config())
+
+
+def test_client_sends_the_save_the_backend_expects(monkeypatch):
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["json"] = json.loads(request.content)
+        return httpx.Response(200, json={"success": True, "version_id": 24})
+
+    payload = _client(monkeypatch, handler).save_catalog_source(
+        CATALOG, summary="Deploy", base_version_id=23
+    )
+
+    assert payload["version_id"] == 24
+    assert seen["method"] == "PUT"
+    assert seen["url"] == (
+        "https://api.example.com/api/v1/project/project-123/query-catalog/source/"
+        "?user_email=owner%40example.com"
+    )
+    assert seen["json"] == {
+        "section": CATALOG,
+        "summary": "Deploy",
+        "base_version_id": 23,
+        "allow_invalid": False,
+    }
+
+
+@pytest.mark.parametrize("status", [400, 403, 409, 422])
+def test_client_returns_an_explained_refusal_as_a_payload(monkeypatch, status):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status, json={"success": False, "error_code": "X", "error": "why"}
+        )
+
+    payload = _client(monkeypatch, handler).get_catalog_source()
+
+    assert payload == {"success": False, "error_code": "X", "error": "why"}
+
+
+def test_client_raises_on_an_unexplained_failure(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        # FastAPI's own 422 for a malformed body has no error_code.
+        return httpx.Response(422, json={"detail": [{"msg": "field required"}]})
+
+    with pytest.raises(httpx.HTTPStatusError):
+        _client(monkeypatch, handler).validate_catalog_source(CATALOG)

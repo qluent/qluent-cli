@@ -15,7 +15,7 @@ from pathlib import Path
 import click
 import httpx
 
-from qluent_cli import sessions
+from qluent_cli import catalog_source, sessions
 from qluent_cli.client import QluentClient
 from qluent_cli.config import QluentConfig, load_config
 from qluent_cli.formatters import format_query_result
@@ -123,15 +123,22 @@ def _format_plan_result(contract: PlanContract, *, show_sql: bool) -> str:
     return text
 
 
-@click.command()
+@click.group(invoke_without_command=True)
 @click.option("--json-output", "as_json", is_flag=True, help="Output raw JSON")
-def catalog(as_json: bool) -> None:
+@click.pass_context
+def catalog(ctx: click.Context, as_json: bool) -> None:
     """Show the project's query catalog — the vocabulary for `qluent plan`.
 
     Lists the bases, metrics (with the bases that can compute them),
     relationships and derived dimensions a QueryPlan may reference. The JSON
     output additionally carries the QueryPlan JSON schema (`plan_schema`).
+
+    The subcommands work on the catalog itself rather than its vocabulary:
+    `pull` writes it to a file, `validate` checks a file, `push` makes a file
+    the live catalog.
     """
+    if ctx.invoked_subcommand is not None:
+        return
     config = load_config()
     client = QluentClient(config)
 
@@ -151,6 +158,11 @@ def catalog(as_json: bool) -> None:
         Result(json_payload=contract, human=lambda: _format_catalog(contract)),
         as_json=as_json,
     )
+
+
+catalog.add_command(catalog_source.pull)
+catalog.add_command(catalog_source.validate)
+catalog.add_command(catalog_source.push)
 
 
 def _load_plan_document(

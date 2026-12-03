@@ -11,6 +11,7 @@ src/qluent_cli/
 ├── trees.py               # `qluent trees` command group (list, match, get, validate, evaluate, trend, compare, investigate)
 ├── rca.py                 # `qluent rca` command group (analyze)
 ├── elasticity.py          # `qluent elasticity` command
+├── catalog_source.py      # `qluent catalog pull|validate|push` — the catalog as a file in a repository
 ├── sessions.py            # Investigation session persistence
 ├── suggestions.py         # Tree/period suggestions used by investigate
 ├── plugin.py              # Plugin hook registration

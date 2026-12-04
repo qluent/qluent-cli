@@ -34,6 +34,7 @@ class FakeClient:
     saved: dict[str, Any] = {}
     gaps: dict[str, Any] = {}
     proposal: dict[str, Any] = {}
+    asked_again: dict[str, Any] = {}
     gaps_error: Exception | None = None
     calls: list[tuple[str, Any]] = []
 
@@ -55,9 +56,10 @@ class FakeClient:
         return dict(type(self).gaps)
 
     def propose_catalog_gap(
-        self, section: str, gap_id: str, *, verify: bool = True
+        self, section: str, gap_id: str, *, verify: bool = True, **asked_again: Any
     ) -> dict[str, Any]:
         type(self).calls.append(("propose", (gap_id, verify)))
+        type(self).asked_again = asked_again
         return dict(type(self).proposal)
 
     def save_catalog_source(self, section: str, **kwargs: Any) -> dict[str, Any]:
@@ -80,6 +82,10 @@ def wired(monkeypatch, tmp_path):
     FakeClient.gaps = {"success": True, "gaps": []}
     FakeClient.gaps_error = None
     FakeClient.proposal = dict(PROPOSAL)
+    FakeClient.asked_again = {}
+    # Proposals are remembered under the config directory; keep it out of
+    # the real one.
+    monkeypatch.setattr(catalog_source, "CONFIG_DIR", tmp_path / ".qluent")
     return tmp_path
 
 
@@ -241,7 +247,7 @@ def test_propose_prints_the_items_and_leaves_the_file_alone(wired):
     assert "1 change(s) proposed. query_catalog.yml is not changed." in result.output
     assert "add metric total:" in result.output
     assert "    aggregate: sum" in result.output
-    assert "Check against the saved definition: match" in result.output
+    assert "Check on real rows: match" in result.output
     assert (wired / "query_catalog.yml").read_text() == CATALOG
     assert FakeClient.calls == [("propose", ("measure:sum:shop.orders.total", True))]
 
@@ -291,6 +297,64 @@ def test_propose_for_a_gap_the_file_does_not_have(wired):
     assert result.exit_code != 0
     assert "CATALOG_GAP_NOT_FOUND" in result.output
     assert "qluent catalog gaps --json-output" in result.output
+
+
+def test_asking_again_sends_the_last_proposal_with_the_feedback(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    gap = "measure:sum:shop.orders.total"
+    CliRunner().invoke(cli, ["catalog", "propose", gap])
+    assert FakeClient.asked_again == {"feedback": None, "previous": None}
+
+    FakeClient.proposal = {**PROPOSAL, "feedback_applied": True}
+    result = CliRunner().invoke(
+        cli,
+        ["catalog", "propose", gap, "--feedback", "Only paid orders.", "--json-output"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert FakeClient.asked_again["feedback"] == "Only paid orders."
+    # What was proposed before, as it was printed.
+    assert "add metric total:" in FakeClient.asked_again["previous"]
+    assert "aggregate: sum" in FakeClient.asked_again["previous"]
+    contract = json.loads(result.output)
+    assert contract["feedback_applied"] is True
+    assert contract["previous_sent"] is True
+
+
+def test_feedback_that_reached_nobody_is_said(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    # An older backend, or a gap closed by rule: no feedback_applied.
+    result = CliRunner().invoke(
+        cli, ["catalog", "propose", "offer:orders>lines", "--feedback", "Only gfv."]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "The feedback did not reach the assistant" in result.output
+    # Nothing was proposed before for this gap, so nothing was sent as such.
+    assert FakeClient.asked_again["previous"] is None
+
+
+def test_an_update_says_which_parts_are_new(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.proposal = {
+        **PROPOSAL,
+        "changes": [
+            {
+                "verb": "update",
+                "kind": "metric",
+                "name": "gmv",
+                "fields_changed": ["description", "source_metric_id"],
+                "before": "aggregate: sum",
+                "after": "description: Paid order totals.\naggregate: sum",
+            }
+        ],
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "propose", "metric:api_metric_1"])
+
+    assert "update metric gmv (changed: description, source_metric_id):" in (
+        result.output
+    )
 
 
 # --- gaps -------------------------------------------------------------------

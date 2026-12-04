@@ -98,6 +98,19 @@ queries, the values columns hold, saved metrics), and runs a new metric
 against its saved definition on real rows. It is one model call per gap, so
 ask for the gaps you mean to close rather than all of them.
 
+A proposal can be argued with:
+
+```bash
+qluent catalog propose <gap id> --feedback "This cannot be broken down by seller; build it on order lines."
+```
+
+The assistant proposes again, knowing what it proposed last time for that gap
+(the CLI keeps the last proposal per gap under `~/.qluent/proposals/`). What a
+proposal must pass, including the check on real rows, stays the same, so
+feedback changes how a gap is closed and not whether the result is right.
+Gaps closed by rule (the week start, duplicate metrics, metrics offered on
+another base) have no model to tell, and the command says so.
+
 ## What a push does
 
 A push saves the file as a new version in the catalog's history, exactly like a

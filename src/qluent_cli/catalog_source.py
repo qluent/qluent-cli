@@ -12,6 +12,7 @@ in CI accepts is exactly what a push will accept.
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ import click
 import httpx
 
 from qluent_cli.client import QluentClient
-from qluent_cli.config import load_config
+from qluent_cli.config import CONFIG_DIR, load_config
 from qluent_cli.rendering import Result, render
 
 DEFAULT_CATALOG_FILE = "query_catalog.yml"
@@ -270,16 +271,68 @@ def gaps(file: str, as_json: bool) -> None:
     render(Result(json_payload=contract, human=human), as_json=as_json)
 
 
+def _proposal_file(project_uuid: str, gap_id: str) -> Path:
+    """Where the last proposal for a gap is kept, so asking again can say
+    what it is asking about. The backend keeps nothing between calls."""
+    name = hashlib.sha256(f"{project_uuid}\n{gap_id}".encode()).hexdigest()[:32]
+    return CONFIG_DIR / "proposals" / f"{name}.txt"
+
+
+def _proposal_text(changes: list[dict[str, Any]]) -> str:
+    """The proposed items as text: what is printed, and what is sent back as
+    the earlier proposal when the assistant is asked again."""
+    blocks = []
+    for change in changes:
+        head = f"{change.get('verb')} {change.get('kind')} {change.get('name')}"
+        fields = change.get("fields_changed") or []
+        if fields:
+            # An update prints the whole item; this says which parts are new.
+            head += f" (changed: {', '.join(fields)})"
+        body = change.get("after")
+        lines = [f"{head}:"]
+        if body:
+            lines.extend(f"    {line}" for line in str(body).splitlines())
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def _remember_proposal(path: Path, text: str) -> None:
+    """Best effort: a proposal that cannot be kept is still a proposal."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.chmod(0o700)
+        path.write_text(text)
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+def _recall_proposal(path: Path) -> str | None:
+    try:
+        return path.read_text() or None
+    except OSError:
+        return None
+
+
 @click.command("propose")
 @click.argument("gap_id")
 @click.argument("file", default=DEFAULT_CATALOG_FILE)
+@click.option(
+    "--feedback",
+    default=None,
+    help="Ask again: what is wrong with the last proposal for this gap, or "
+    "what is wanted that the project does not say. The last proposal is sent "
+    "along with it.",
+)
 @click.option(
     "--no-verify",
     is_flag=True,
     help="Do not run a new metric against its saved definition on real rows.",
 )
 @click.option("--json-output", "as_json", is_flag=True, help="Output raw JSON")
-def propose(gap_id: str, file: str, no_verify: bool, as_json: bool) -> None:
+def propose(
+    gap_id: str, file: str, feedback: str | None, no_verify: bool, as_json: bool
+) -> None:
     """Ask the catalog assistant how it would close one gap.
 
     GAP_ID is a gap's id from `qluent catalog gaps --json-output`. The
@@ -291,14 +344,24 @@ def propose(gap_id: str, file: str, no_verify: bool, as_json: bool) -> None:
     the items in it yourself, then run `qluent catalog validate`. One model
     call, so it takes a while; ask for the gaps you mean to close, not all of
     them.
+
+    A proposal can be argued with. Run it again with --feedback saying what is
+    wrong, and the assistant proposes again knowing what it proposed before.
+    The checks a proposal must pass stay the same.
     """
     section = _read_catalog_file(file)
-    client = QluentClient(load_config())
+    config = load_config()
+    client = QluentClient(config)
+    feedback = (feedback or "").strip() or None
+    remembered = _proposal_file(str(config.project_uuid), gap_id)
+    previous = _recall_proposal(remembered) if feedback else None
     payload = _call(
         client.propose_catalog_gap,
         section,
         gap_id,
         verify=not no_verify,
+        feedback=feedback,
+        previous=previous,
         not_served="catalog gap proposals",
     )
     if not payload.get("success", False):
@@ -306,6 +369,13 @@ def propose(gap_id: str, file: str, no_verify: bool, as_json: bool) -> None:
 
     changes = list(payload.get("changes") or [])
     problems = list(payload.get("introduced_problems") or [])
+    # Only a backend that takes feedback says so; one that does not has
+    # answered as if none was given.
+    feedback_applied = bool(payload.get("feedback_applied")) if feedback else None
+    text = _proposal_text(changes)
+    if changes:
+        _remember_proposal(remembered, text)
+
     contract = {
         "status": "ok",
         "contract_kind": CONTRACT_KIND,
@@ -318,20 +388,31 @@ def propose(gap_id: str, file: str, no_verify: bool, as_json: bool) -> None:
         "changes": changes,
         "introduced_problems": problems,
     }
+    if feedback:
+        contract["feedback_applied"] = feedback_applied
+        contract["previous_sent"] = previous is not None
 
     def human() -> str:
         title = payload.get("title") or gap_id
+        lines = []
+        if feedback and not feedback_applied:
+            lines.append(
+                "The feedback did not reach the assistant: this gap is closed "
+                "by rule, not by a model, or the backend does not take "
+                "feedback yet. This is what it proposes regardless.\n"
+            )
         if not changes:
             reason = payload.get("reason") or "no reason given"
-            return f"{title}: nothing proposed ({payload.get('status')}: {reason})."
-        lines = [f"{title}: {len(changes)} change(s) proposed. {file} is not changed."]
-        for change in changes:
-            lines.append(f"\n{change.get('verb')} {change.get('kind')} {change.get('name')}:")
-            body = change.get("after")
-            if body:
-                lines.extend(f"    {line}" for line in str(body).splitlines())
+            lines.append(
+                f"{title}: nothing proposed ({payload.get('status')}: {reason})."
+            )
+            return "\n".join(lines)
+        lines.append(
+            f"{title}: {len(changes)} change(s) proposed. {file} is not changed.\n"
+        )
+        lines.append(text)
         if payload.get("check"):
-            check = f"\nCheck against the saved definition: {payload['check']}"
+            check = f"\nCheck on real rows: {payload['check']}"
             if payload.get("reason"):
                 check += f" ({payload['reason']})"
             lines.append(check)

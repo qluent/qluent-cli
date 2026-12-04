@@ -540,13 +540,30 @@ class QluentClient:
         return self._catalog_source_payload(resp)
 
     def propose_catalog_gap(
-        self, section: str, gap_id: str, *, verify: bool = True
+        self,
+        section: str,
+        gap_id: str,
+        *,
+        verify: bool = True,
+        feedback: str | None = None,
+        previous: str | None = None,
     ) -> dict[str, Any]:
-        """How the catalog assistant would close one gap in a catalog."""
+        """How the catalog assistant would close one gap in a catalog.
+
+        With ``feedback`` it is asked again: what was wrong with ``previous``,
+        the proposal it gave before.
+        """
+        body: dict[str, Any] = {"section": section, "gap_id": gap_id, "verify": verify}
+        # Left out rather than sent empty, so a backend that does not take
+        # feedback yet still answers a first ask.
+        if feedback:
+            body["feedback"] = feedback
+            if previous:
+                body["previous"] = previous
         resp = self._client.post(
             f"{self._base}/query-catalog/gaps/propose/",
             params={"user_email": self._config.user_email},
-            json={"section": section, "gap_id": gap_id, "verify": verify},
+            json=body,
             # A model call, then a check on real rows.
             timeout=_PROPOSE_TIMEOUT,
         )

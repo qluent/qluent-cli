@@ -13,6 +13,7 @@ in CI accepts is exactly what a push will accept.
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -279,10 +280,16 @@ def gaps(file: str, as_json: bool) -> None:
     render(Result(json_payload=contract, human=human), as_json=as_json)
 
 
-def _proposal_file(project_uuid: str, gap_id: str) -> Path:
+def _proposal_file(project_uuid: str, file: str, gap_id: str) -> Path:
     """Where the last proposal for a gap is kept, so asking again can say
-    what it is asking about. The backend keeps nothing between calls."""
-    name = hashlib.sha256(f"{project_uuid}\n{gap_id}".encode()).hexdigest()[:32]
+    what it is asking about. The backend keeps nothing between calls.
+
+    Kept per catalog file as well as per gap: two files of one project can
+    have the same gap, and a proposal made for one says nothing about the
+    other.
+    """
+    key = f"{project_uuid}\n{Path(file).resolve()}\n{gap_id}"
+    name = hashlib.sha256(key.encode()).hexdigest()[:32]
     return CONFIG_DIR / "proposals" / f"{name}.txt"
 
 
@@ -305,20 +312,36 @@ def _proposal_text(changes: list[dict[str, Any]]) -> str:
 
 
 def _remember_proposal(path: Path, text: str) -> None:
-    """Best effort: a proposal that cannot be kept is still a proposal."""
+    """Keep ``text`` as the last proposal, or keep none.
+
+    Best effort: a proposal that cannot be kept is still a proposal. But what
+    is kept must be the last one whole. It is written beside the file and
+    moved into place, so a write that fails part-way leaves no half of it; and
+    when it fails, the proposal before it is removed, because it is no longer
+    the last one and would be sent back as if it were.
+    """
+    scratch = path.with_suffix(".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.parent.chmod(0o700)
-        path.write_text(text)
-        path.chmod(0o600)
+        scratch.write_text(text, encoding="utf-8")
+        scratch.chmod(0o600)
+        os.replace(scratch, path)
     except OSError:
-        pass
+        for stale in (scratch, path):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
 
 
 def _recall_proposal(path: Path) -> str | None:
+    """The last proposal kept, or ``None`` when there is none that can be
+    read. One that cannot be read as text is as good as none: the feedback
+    still goes, without it."""
     try:
-        return path.read_text() or None
-    except OSError:
+        return path.read_text(encoding="utf-8") or None
+    except (OSError, ValueError):
         return None
 
 
@@ -361,7 +384,7 @@ def propose(
     config = load_config()
     client = QluentClient(config)
     feedback = (feedback or "").strip() or None
-    remembered = _proposal_file(str(config.project_uuid), gap_id)
+    remembered = _proposal_file(str(config.project_uuid), file, gap_id)
     previous = _recall_proposal(remembered) if feedback else None
     payload = _call(
         client.propose_catalog_gap,

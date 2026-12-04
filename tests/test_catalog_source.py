@@ -353,6 +353,55 @@ def test_feedback_to_a_backend_that_does_not_take_it_says_so(wired):
     assert "does not take feedback on a proposal yet" in result.output
 
 
+def test_a_proposal_for_one_file_is_not_sent_for_another(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    (wired / "other.yml").write_text(CATALOG)
+    gap = "measure:sum:shop.orders.total"
+    CliRunner().invoke(cli, ["catalog", "propose", gap])
+
+    # The same gap in another file of the same project: nothing was proposed
+    # for it yet.
+    CliRunner().invoke(cli, ["catalog", "propose", gap, "other.yml", "--feedback", "x"])
+
+    assert FakeClient.asked_again["previous"] is None
+
+
+def test_a_proposal_that_cannot_be_kept_leaves_none_behind(wired, monkeypatch):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    gap = "measure:sum:shop.orders.total"
+    CliRunner().invoke(cli, ["catalog", "propose", gap])
+
+    def fail(src, dst):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(catalog_source.os, "replace", fail)
+        result = CliRunner().invoke(cli, ["catalog", "propose", gap])
+    assert result.exit_code == 0, result.output
+    assert not list((wired / ".qluent" / "proposals").glob("*"))
+
+    # The earlier proposal is no longer the last one, so it is not sent as it.
+    result = CliRunner().invoke(cli, ["catalog", "propose", gap, "--feedback", "x"])
+    assert result.exit_code == 0, result.output
+    assert FakeClient.asked_again == {"feedback": "x", "previous": None}
+    # ...and after that run, the proposal it got is kept again.
+    assert len(list((wired / ".qluent" / "proposals").glob("*.txt"))) == 1
+
+
+def test_a_kept_proposal_that_is_not_text_is_left_out(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    gap = "measure:sum:shop.orders.total"
+    CliRunner().invoke(cli, ["catalog", "propose", gap])
+    (kept,) = (wired / ".qluent" / "proposals").glob("*.txt")
+    kept.write_bytes(b"\xff\xfe not text")
+
+    result = CliRunner().invoke(cli, ["catalog", "propose", gap, "--feedback", "x"])
+
+    # The feedback still goes; only the unreadable proposal does not.
+    assert result.exit_code == 0, result.output
+    assert FakeClient.asked_again == {"feedback": "x", "previous": None}
+
+
 def test_an_update_says_which_parts_are_new(wired):
     (wired / "query_catalog.yml").write_text(CATALOG)
     FakeClient.proposal = {

@@ -1,5 +1,5 @@
 """Catalog source commands: `qluent catalog pull`, `status`, `gaps`,
-`validate` and `push`.
+`propose`, `validate` and `push`.
 
 `qluent catalog` on its own shows the vocabulary an agent authors plans
 against. These work on the catalog itself -- the document a project owner
@@ -43,6 +43,10 @@ _REMEDIATION_HINTS = {
         "Someone saved the catalog after the version this push was based on. "
         "Run `qluent catalog pull` to see what is live, bring that change into "
         "your file, and push again."
+    ),
+    "CATALOG_GAP_NOT_FOUND": (
+        "Run `qluent catalog gaps --json-output` for the gaps the file has "
+        "now and their ids."
     ),
     "CATALOG_INVALID": (
         "Run `qluent catalog validate` for the full list. To push it anyway, "
@@ -256,7 +260,84 @@ def gaps(file: str, as_json: bool) -> None:
             if gap.get("blocked"):
                 line += f" -- blocked: {gap['blocked']}"
             lines.append(line)
-        lines.append("Pass --json-output for what to change for each.")
+        lines.append(
+            "Pass --json-output for each gap's id and what to change. "
+            "`qluent catalog propose <id>` asks the catalog assistant for the "
+            "change."
+        )
+        return "\n".join(lines)
+
+    render(Result(json_payload=contract, human=human), as_json=as_json)
+
+
+@click.command("propose")
+@click.argument("gap_id")
+@click.argument("file", default=DEFAULT_CATALOG_FILE)
+@click.option(
+    "--no-verify",
+    is_flag=True,
+    help="Do not run a new metric against its saved definition on real rows.",
+)
+@click.option("--json-output", "as_json", is_flag=True, help="Output raw JSON")
+def propose(gap_id: str, file: str, no_verify: bool, as_json: bool) -> None:
+    """Ask the catalog assistant how it would close one gap.
+
+    GAP_ID is a gap's id from `qluent catalog gaps --json-output`. The
+    assistant works from what the project knows and the file does not say: its
+    validated queries, the values its columns hold and its saved metrics. A
+    new metric is also run against its saved definition on real rows.
+
+    It prints the items it would add or change. The file is not touched: put
+    the items in it yourself, then run `qluent catalog validate`. One model
+    call, so it takes a while; ask for the gaps you mean to close, not all of
+    them.
+    """
+    section = _read_catalog_file(file)
+    client = QluentClient(load_config())
+    payload = _call(
+        client.propose_catalog_gap,
+        section,
+        gap_id,
+        verify=not no_verify,
+        not_served="catalog gap proposals",
+    )
+    if not payload.get("success", False):
+        raise _fail(payload, "could not get a proposal for the gap")
+
+    changes = list(payload.get("changes") or [])
+    problems = list(payload.get("introduced_problems") or [])
+    contract = {
+        "status": "ok",
+        "contract_kind": CONTRACT_KIND,
+        "file": file,
+        "gap_id": gap_id,
+        "title": payload.get("title"),
+        "outcome": payload.get("status"),
+        "reason": payload.get("reason"),
+        "check": payload.get("check"),
+        "changes": changes,
+        "introduced_problems": problems,
+    }
+
+    def human() -> str:
+        title = payload.get("title") or gap_id
+        if not changes:
+            reason = payload.get("reason") or "no reason given"
+            return f"{title}: nothing proposed ({payload.get('status')}: {reason})."
+        lines = [f"{title}: {len(changes)} change(s) proposed. {file} is not changed."]
+        for change in changes:
+            lines.append(f"\n{change.get('verb')} {change.get('kind')} {change.get('name')}:")
+            body = change.get("after")
+            if body:
+                lines.extend(f"    {line}" for line in str(body).splitlines())
+        if payload.get("check"):
+            check = f"\nCheck against the saved definition: {payload['check']}"
+            if payload.get("reason"):
+                check += f" ({payload['reason']})"
+            lines.append(check)
+        if problems:
+            lines.append("\nProblems the catalog would have with these changes:")
+            lines.extend(f"  - {problem}" for problem in problems)
         return "\n".join(lines)
 
     render(Result(json_payload=contract, human=human), as_json=as_json)

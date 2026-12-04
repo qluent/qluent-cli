@@ -33,6 +33,7 @@ class FakeClient:
     validation: dict[str, Any] = {}
     saved: dict[str, Any] = {}
     gaps: dict[str, Any] = {}
+    proposal: dict[str, Any] = {}
     gaps_error: Exception | None = None
     calls: list[tuple[str, Any]] = []
 
@@ -53,6 +54,12 @@ class FakeClient:
             raise type(self).gaps_error
         return dict(type(self).gaps)
 
+    def propose_catalog_gap(
+        self, section: str, gap_id: str, *, verify: bool = True
+    ) -> dict[str, Any]:
+        type(self).calls.append(("propose", (gap_id, verify)))
+        return dict(type(self).proposal)
+
     def save_catalog_source(self, section: str, **kwargs: Any) -> dict[str, Any]:
         type(self).calls.append(("save", {"section": section, **kwargs}))
         return dict(type(self).saved)
@@ -72,6 +79,7 @@ def wired(monkeypatch, tmp_path):
     FakeClient.saved = {"success": True, "section": CATALOG, "version_id": 24}
     FakeClient.gaps = {"success": True, "gaps": []}
     FakeClient.gaps_error = None
+    FakeClient.proposal = dict(PROPOSAL)
     return tmp_path
 
 
@@ -196,6 +204,93 @@ def test_status_on_a_backend_that_does_not_compare_says_so(wired):
     # Not "differs": an older backend has not compared anything.
     assert result.exit_code != 0
     assert "does not say whether a catalog is the live one" in result.output
+
+
+# --- propose ----------------------------------------------------------------
+
+PROPOSAL = {
+    "success": True,
+    "id": "measure:sum:shop.orders.total",
+    "kind": "measure",
+    "title": "Add total of total",
+    "status": "admitted",
+    "reason": None,
+    "check": "match",
+    "changes": [
+        {
+            "verb": "add",
+            "kind": "metric",
+            "name": "total",
+            "fields_changed": [],
+            "before": None,
+            "after": "type: aggregate\naggregate: sum\ncolumn: total",
+        }
+    ],
+    "introduced_problems": [],
+}
+
+
+def test_propose_prints_the_items_and_leaves_the_file_alone(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+
+    result = CliRunner().invoke(
+        cli, ["catalog", "propose", "measure:sum:shop.orders.total"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "1 change(s) proposed. query_catalog.yml is not changed." in result.output
+    assert "add metric total:" in result.output
+    assert "    aggregate: sum" in result.output
+    assert "Check against the saved definition: match" in result.output
+    assert (wired / "query_catalog.yml").read_text() == CATALOG
+    assert FakeClient.calls == [("propose", ("measure:sum:shop.orders.total", True))]
+
+
+def test_propose_as_json_and_without_the_check(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+
+    result = CliRunner().invoke(
+        cli,
+        ["catalog", "propose", "measure:sum:shop.orders.total", "--no-verify",
+         "--json-output"],
+    )
+
+    assert result.exit_code == 0, result.output
+    contract = json.loads(result.output)
+    assert contract["outcome"] == "admitted"
+    assert contract["changes"] == PROPOSAL["changes"]
+    assert FakeClient.calls == [("propose", ("measure:sum:shop.orders.total", False))]
+
+
+def test_propose_says_why_nothing_is_proposed(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.proposal = {
+        **PROPOSAL,
+        "status": "blocked",
+        "reason": "its SQL could not be read",
+        "check": None,
+        "changes": [],
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "propose", "metric:api_metric_3"])
+
+    assert result.exit_code == 0, result.output
+    assert "nothing proposed (blocked: its SQL could not be read)" in result.output
+
+
+def test_propose_for_a_gap_the_file_does_not_have(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.proposal = {
+        "success": False,
+        "error_code": "CATALOG_GAP_NOT_FOUND",
+        "error": "The catalog sent has no gap `base:gone`.",
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "propose", "base:gone"])
+
+    assert result.exit_code != 0
+    assert "CATALOG_GAP_NOT_FOUND" in result.output
+    assert "qluent catalog gaps --json-output" in result.output
 
 
 # --- gaps -------------------------------------------------------------------

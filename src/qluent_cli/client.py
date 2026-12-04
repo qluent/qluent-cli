@@ -29,6 +29,7 @@ from qluent_cli.rca_contracts import RCAOutput, enrich_rca_output
 
 _INVESTIGATE_TIMEOUT = 300.0
 _QUERY_TIMEOUT = 300.0
+_PROPOSE_TIMEOUT = 300.0
 _PROGRESS_INTERVAL_SECONDS = 30.0
 
 # Heartbeat callback used by `investigate_tree` to surface that a long-running
@@ -496,7 +497,10 @@ class QluentClient:
     # Statuses the catalog source endpoints use to refuse a request with an
     # explanation (not a catalog, not an owner, moved on, has problems). They
     # are returned as payloads so the command can show the backend's reason.
-    _CATALOG_SOURCE_REFUSALS = (400, 403, 409, 422)
+    # 404 is here for a refusal that says so (a gap the catalog does not
+    # have). A backend without the route answers 404 with no error code, which
+    # is not taken for a refusal below and is raised.
+    _CATALOG_SOURCE_REFUSALS = (400, 403, 404, 409, 422)
 
     def _catalog_source_payload(self, resp: httpx.Response) -> dict[str, Any]:
         if resp.status_code in self._CATALOG_SOURCE_REFUSALS:
@@ -532,6 +536,19 @@ class QluentClient:
             f"{self._base}/query-catalog/gaps/",
             params={"user_email": self._config.user_email},
             json={"section": section},
+        )
+        return self._catalog_source_payload(resp)
+
+    def propose_catalog_gap(
+        self, section: str, gap_id: str, *, verify: bool = True
+    ) -> dict[str, Any]:
+        """How the catalog assistant would close one gap in a catalog."""
+        resp = self._client.post(
+            f"{self._base}/query-catalog/gaps/propose/",
+            params={"user_email": self._config.user_email},
+            json={"section": section, "gap_id": gap_id, "verify": verify},
+            # A model call, then a check on real rows.
+            timeout=_PROPOSE_TIMEOUT,
         )
         return self._catalog_source_payload(resp)
 

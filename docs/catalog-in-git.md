@@ -86,6 +86,18 @@ It reads the file and changes nothing. With `--json-output` each gap carries a
 `qluent catalog validate`, and run `gaps` again to see it gone. A gap marked
 `blocked` cannot be closed in the catalog as things stand, and says why.
 
+To have the catalog assistant write the change for one gap:
+
+```bash
+qluent catalog propose <gap id>
+```
+
+It prints the items it would add or change and leaves the file alone. It
+works from what the project knows that the file does not say (validated
+queries, the values columns hold, saved metrics), and runs a new metric
+against its saved definition on real rows. It is one model call per gap, so
+ask for the gaps you mean to close rather than all of them.
+
 ## What a push does
 
 A push saves the file as a new version in the catalog's history, exactly like a

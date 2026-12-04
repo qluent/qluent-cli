@@ -162,6 +162,8 @@ def catalog(ctx: click.Context, as_json: bool) -> None:
 
 catalog.add_command(catalog_source.pull)
 catalog.add_command(catalog_source.status)
+catalog.add_command(catalog_source.gaps)
+catalog.add_command(catalog_source.propose)
 catalog.add_command(catalog_source.validate)
 catalog.add_command(catalog_source.push)
 

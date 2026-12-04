@@ -11,6 +11,7 @@ Three commands do the work. All of them need the configured user
 ```bash
 qluent catalog pull                 # write the live catalog to query_catalog.yml
 qluent catalog status               # is the file the live catalog?
+qluent catalog gaps                 # what is the file missing or has wrong?
 qluent catalog validate             # check the file; exits 1 when it has problems
 qluent catalog push                 # make the file the live catalog
 ```
@@ -68,6 +69,47 @@ a catalog's items, its comments and its layout are not stored, so a pulled
 copy can read differently from your file while being the same catalog. The
 two files match as text only when yours happens to be written exactly as the
 backend writes it. `status` compares what the catalog says.
+
+## What is the file missing?
+
+```bash
+qluent catalog gaps
+```
+
+It lists what the catalog assistant in the app would work through: broken
+items, enabled tables no base reads, measures the project's validated queries
+use that no metric defines, saved metrics with no catalog metric, dated bases
+with no time breakdowns, and metrics another base could offer too.
+
+It reads the file and changes nothing. With `--json-output` each gap carries a
+`brief` saying what to change; make the change in the file, check it with
+`qluent catalog validate`, and run `gaps` again to see it gone. A gap marked
+`blocked` cannot be closed in the catalog as things stand, and says why.
+
+To have the catalog assistant write the change for one gap:
+
+```bash
+qluent catalog propose <gap id>
+```
+
+It prints the items it would add or change and leaves the file alone. It
+works from what the project knows that the file does not say (validated
+queries, the values columns hold, saved metrics), and runs a new metric
+against its saved definition on real rows. It is one model call per gap, so
+ask for the gaps you mean to close rather than all of them.
+
+A proposal can be argued with:
+
+```bash
+qluent catalog propose <gap id> --feedback "This cannot be broken down by seller; build it on order lines."
+```
+
+The assistant proposes again, knowing what it proposed last time for that gap
+(the CLI keeps the last proposal per gap under `~/.qluent/proposals/`). What a
+proposal must pass, including the check on real rows, stays the same, so
+feedback changes how a gap is closed and not whether the result is right.
+Gaps closed by rule (the week start, duplicate metrics, metrics offered on
+another base) have no model to tell, and the command says so.
 
 ## What a push does
 

@@ -1,4 +1,5 @@
-"""Catalog source commands: `qluent catalog pull`, `status`, `validate` and `push`.
+"""Catalog source commands: `qluent catalog pull`, `status`, `gaps`,
+`propose`, `validate` and `push`.
 
 `qluent catalog` on its own shows the vocabulary an agent authors plans
 against. These work on the catalog itself -- the document a project owner
@@ -11,6 +12,8 @@ in CI accepts is exactly what a push will accept.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -19,7 +22,7 @@ import click
 import httpx
 
 from qluent_cli.client import QluentClient
-from qluent_cli.config import load_config
+from qluent_cli.config import CONFIG_DIR, load_config
 from qluent_cli.rendering import Result, render
 
 DEFAULT_CATALOG_FILE = "query_catalog.yml"
@@ -43,6 +46,10 @@ _REMEDIATION_HINTS = {
         "Run `qluent catalog pull` to see what is live, bring that change into "
         "your file, and push again."
     ),
+    "CATALOG_GAP_NOT_FOUND": (
+        "Run `qluent catalog gaps --json-output` for the gaps the file has "
+        "now and their ids."
+    ),
     "CATALOG_INVALID": (
         "Run `qluent catalog validate` for the full list. To push it anyway, "
         "pass --allow-invalid."
@@ -59,7 +66,13 @@ def _fail(payload: dict[str, Any], default_message: str) -> click.ClickException
     return click.ClickException(message)
 
 
-def _call(request, *args, **kwargs) -> dict[str, Any]:
+def _call(
+    request,
+    *args,
+    not_served: str = "the catalog source",
+    not_understood: str | None = None,
+    **kwargs,
+) -> dict[str, Any]:
     """Run a client call, turning transport and server failures into one
     readable error. Refusals the backend explains come back as payloads."""
     try:
@@ -68,9 +81,13 @@ def _call(request, *args, **kwargs) -> dict[str, Any]:
         status = exc.response.status_code
         if status in (404, 405):
             raise click.ClickException(
-                "This Qluent backend does not serve the catalog source yet "
+                f"This Qluent backend does not serve {not_served} yet "
                 f"(HTTP {status})."
             ) from exc
+        if status == 422 and not_understood:
+            # A request the backend's schema turns down outright, as an older
+            # one does with a field it does not know.
+            raise click.ClickException(not_understood) from exc
         raise click.ClickException(
             f"API error {status}: {exc.response.text[:500]}"
         ) from exc
@@ -210,6 +227,235 @@ def status(file: str, as_json: bool) -> None:
         if matches
         else f"{file} differs from the live catalog ({version})."
     )
+    render(Result(json_payload=contract, human=human), as_json=as_json)
+
+
+@click.command("gaps")
+@click.argument("file", default=DEFAULT_CATALOG_FILE)
+@click.option("--json-output", "as_json", is_flag=True, help="Output raw JSON")
+def gaps(file: str, as_json: bool) -> None:
+    """List what a catalog file is missing or has wrong.
+
+    The list the catalog assistant in the app works through: broken items,
+    enabled tables no base reads, measures the project's validated queries use
+    that no metric defines, saved metrics with no catalog metric, dated bases
+    with no time breakdowns, and metrics another base could offer too.
+
+    Read-only, and it changes nothing: each gap says what to change, and the
+    change is made in the file. A gap marked blocked cannot be closed in the
+    catalog as things stand.
+    """
+    section = _read_catalog_file(file)
+    client = QluentClient(load_config())
+    payload = _call(client.catalog_gaps, section, not_served="catalog gaps")
+    if not payload.get("success", False):
+        raise _fail(payload, "could not list the catalog's gaps")
+
+    found = list(payload.get("gaps") or [])
+    contract = {
+        "status": "ok",
+        "contract_kind": CONTRACT_KIND,
+        "file": file,
+        "gaps": found,
+    }
+
+    def human() -> str:
+        if not found:
+            return f"{file} has no gaps."
+        lines = [f"{file} has {len(found)} gap(s):"]
+        for gap in found:
+            line = f"  - [{gap.get('kind')}] {gap.get('title')}"
+            if gap.get("uses"):
+                line += f" (used by {gap['uses']} validated queries)"
+            if gap.get("blocked"):
+                line += f" -- blocked: {gap['blocked']}"
+            lines.append(line)
+        lines.append(
+            "Pass --json-output for each gap's id and what to change. "
+            "`qluent catalog propose <id>` asks the catalog assistant for the "
+            "change."
+        )
+        return "\n".join(lines)
+
+    render(Result(json_payload=contract, human=human), as_json=as_json)
+
+
+def _proposal_file(project_uuid: str, file: str, gap_id: str) -> Path:
+    """Where the last proposal for a gap is kept, so asking again can say
+    what it is asking about. The backend keeps nothing between calls.
+
+    Kept per catalog file as well as per gap: two files of one project can
+    have the same gap, and a proposal made for one says nothing about the
+    other.
+    """
+    key = f"{project_uuid}\n{Path(file).resolve()}\n{gap_id}"
+    name = hashlib.sha256(key.encode()).hexdigest()[:32]
+    return CONFIG_DIR / "proposals" / f"{name}.txt"
+
+
+def _proposal_text(changes: list[dict[str, Any]]) -> str:
+    """The proposed items as text: what is printed, and what is sent back as
+    the earlier proposal when the assistant is asked again."""
+    blocks = []
+    for change in changes:
+        head = f"{change.get('verb')} {change.get('kind')} {change.get('name')}"
+        fields = change.get("fields_changed") or []
+        if fields:
+            # An update prints the whole item; this says which parts are new.
+            head += f" (changed: {', '.join(fields)})"
+        body = change.get("after")
+        lines = [f"{head}:"]
+        if body:
+            lines.extend(f"    {line}" for line in str(body).splitlines())
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def _remember_proposal(path: Path, text: str) -> None:
+    """Keep ``text`` as the last proposal, or keep none.
+
+    Best effort: a proposal that cannot be kept is still a proposal. But what
+    is kept must be the last one whole. It is written beside the file and
+    moved into place, so a write that fails part-way leaves no half of it; and
+    when it fails, the proposal before it is removed, because it is no longer
+    the last one and would be sent back as if it were.
+    """
+    scratch = path.with_suffix(".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.chmod(0o700)
+        scratch.write_text(text, encoding="utf-8")
+        scratch.chmod(0o600)
+        os.replace(scratch, path)
+    except OSError:
+        for stale in (scratch, path):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+
+
+def _recall_proposal(path: Path) -> str | None:
+    """The last proposal kept, or ``None`` when there is none that can be
+    read. One that cannot be read as text is as good as none: the feedback
+    still goes, without it."""
+    try:
+        return path.read_text(encoding="utf-8") or None
+    except (OSError, ValueError):
+        return None
+
+
+@click.command("propose")
+@click.argument("gap_id")
+@click.argument("file", default=DEFAULT_CATALOG_FILE)
+@click.option(
+    "--feedback",
+    default=None,
+    help="Ask again: what is wrong with the last proposal for this gap, or "
+    "what is wanted that the project does not say. The last proposal is sent "
+    "along with it.",
+)
+@click.option(
+    "--no-verify",
+    is_flag=True,
+    help="Do not run a new metric against its saved definition on real rows.",
+)
+@click.option("--json-output", "as_json", is_flag=True, help="Output raw JSON")
+def propose(
+    gap_id: str, file: str, feedback: str | None, no_verify: bool, as_json: bool
+) -> None:
+    """Ask the catalog assistant how it would close one gap.
+
+    GAP_ID is a gap's id from `qluent catalog gaps --json-output`. The
+    assistant works from what the project knows and the file does not say: its
+    validated queries, the values its columns hold and its saved metrics. A
+    new metric is also run against its saved definition on real rows.
+
+    It prints the items it would add or change. The file is not touched: put
+    the items in it yourself, then run `qluent catalog validate`. One model
+    call, so it takes a while; ask for the gaps you mean to close, not all of
+    them.
+
+    A proposal can be argued with. Run it again with --feedback saying what is
+    wrong, and the assistant proposes again knowing what it proposed before.
+    The checks a proposal must pass stay the same.
+    """
+    section = _read_catalog_file(file)
+    config = load_config()
+    client = QluentClient(config)
+    feedback = (feedback or "").strip() or None
+    remembered = _proposal_file(str(config.project_uuid), file, gap_id)
+    previous = _recall_proposal(remembered) if feedback else None
+    payload = _call(
+        client.propose_catalog_gap,
+        section,
+        gap_id,
+        verify=not no_verify,
+        feedback=feedback,
+        previous=previous,
+        not_served="catalog gap proposals",
+        not_understood=(
+            "This Qluent backend does not take feedback on a proposal yet; it "
+            "needs a newer backend. Nothing was asked."
+            if feedback
+            else None
+        ),
+    )
+    if not payload.get("success", False):
+        raise _fail(payload, "could not get a proposal for the gap")
+
+    changes = list(payload.get("changes") or [])
+    problems = list(payload.get("introduced_problems") or [])
+    feedback_applied = bool(payload.get("feedback_applied")) if feedback else None
+    text = _proposal_text(changes)
+    if changes:
+        _remember_proposal(remembered, text)
+
+    contract = {
+        "status": "ok",
+        "contract_kind": CONTRACT_KIND,
+        "file": file,
+        "gap_id": gap_id,
+        "title": payload.get("title"),
+        "outcome": payload.get("status"),
+        "reason": payload.get("reason"),
+        "check": payload.get("check"),
+        "changes": changes,
+        "introduced_problems": problems,
+    }
+    if feedback:
+        contract["feedback_applied"] = feedback_applied
+        contract["previous_sent"] = previous is not None
+
+    def human() -> str:
+        title = payload.get("title") or gap_id
+        lines = []
+        if feedback and not feedback_applied:
+            lines.append(
+                "The feedback did not reach the assistant: this gap is closed "
+                "by rule, not by a model. This is what it proposes "
+                "regardless.\n"
+            )
+        if not changes:
+            reason = payload.get("reason") or "no reason given"
+            lines.append(
+                f"{title}: nothing proposed ({payload.get('status')}: {reason})."
+            )
+            return "\n".join(lines)
+        lines.append(
+            f"{title}: {len(changes)} change(s) proposed. {file} is not changed.\n"
+        )
+        lines.append(text)
+        if payload.get("check"):
+            check = f"\nCheck on real rows: {payload['check']}"
+            if payload.get("reason"):
+                check += f" ({payload['reason']})"
+            lines.append(check)
+        if problems:
+            lines.append("\nProblems the catalog would have with these changes:")
+            lines.extend(f"  - {problem}" for problem in problems)
+        return "\n".join(lines)
+
     render(Result(json_payload=contract, human=human), as_json=as_json)
 
 

@@ -32,6 +32,11 @@ class FakeClient:
     source: dict[str, Any] = {}
     validation: dict[str, Any] = {}
     saved: dict[str, Any] = {}
+    gaps: dict[str, Any] = {}
+    proposal: dict[str, Any] = {}
+    asked_again: dict[str, Any] = {}
+    proposal_error: Exception | None = None
+    gaps_error: Exception | None = None
     calls: list[tuple[str, Any]] = []
 
     def __init__(self, config: QluentConfig) -> None:
@@ -44,6 +49,21 @@ class FakeClient:
     def validate_catalog_source(self, section: str) -> dict[str, Any]:
         type(self).calls.append(("validate", section))
         return dict(type(self).validation)
+
+    def catalog_gaps(self, section: str) -> dict[str, Any]:
+        type(self).calls.append(("gaps", section))
+        if type(self).gaps_error is not None:
+            raise type(self).gaps_error
+        return dict(type(self).gaps)
+
+    def propose_catalog_gap(
+        self, section: str, gap_id: str, *, verify: bool = True, **asked_again: Any
+    ) -> dict[str, Any]:
+        type(self).calls.append(("propose", (gap_id, verify)))
+        type(self).asked_again = asked_again
+        if type(self).proposal_error is not None:
+            raise type(self).proposal_error
+        return dict(type(self).proposal)
 
     def save_catalog_source(self, section: str, **kwargs: Any) -> dict[str, Any]:
         type(self).calls.append(("save", {"section": section, **kwargs}))
@@ -62,6 +82,14 @@ def wired(monkeypatch, tmp_path):
     FakeClient.source = {"success": True, "section": CATALOG, "version_id": 23}
     FakeClient.validation = {"success": True, "loads_cleanly": True, "problems": []}
     FakeClient.saved = {"success": True, "section": CATALOG, "version_id": 24}
+    FakeClient.gaps = {"success": True, "gaps": []}
+    FakeClient.gaps_error = None
+    FakeClient.proposal = dict(PROPOSAL)
+    FakeClient.asked_again = {}
+    FakeClient.proposal_error = None
+    # Proposals are remembered under the config directory; keep it out of
+    # the real one.
+    monkeypatch.setattr(catalog_source, "CONFIG_DIR", tmp_path / ".qluent")
     return tmp_path
 
 
@@ -186,6 +214,292 @@ def test_status_on_a_backend_that_does_not_compare_says_so(wired):
     # Not "differs": an older backend has not compared anything.
     assert result.exit_code != 0
     assert "does not say whether a catalog is the live one" in result.output
+
+
+# --- propose ----------------------------------------------------------------
+
+PROPOSAL = {
+    "success": True,
+    "id": "measure:sum:shop.orders.total",
+    "kind": "measure",
+    "title": "Add total of total",
+    "status": "admitted",
+    "reason": None,
+    "check": "match",
+    "changes": [
+        {
+            "verb": "add",
+            "kind": "metric",
+            "name": "total",
+            "fields_changed": [],
+            "before": None,
+            "after": "type: aggregate\naggregate: sum\ncolumn: total",
+        }
+    ],
+    "introduced_problems": [],
+}
+
+
+def test_propose_prints_the_items_and_leaves_the_file_alone(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+
+    result = CliRunner().invoke(
+        cli, ["catalog", "propose", "measure:sum:shop.orders.total"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "1 change(s) proposed. query_catalog.yml is not changed." in result.output
+    assert "add metric total:" in result.output
+    assert "    aggregate: sum" in result.output
+    assert "Check on real rows: match" in result.output
+    assert (wired / "query_catalog.yml").read_text() == CATALOG
+    assert FakeClient.calls == [("propose", ("measure:sum:shop.orders.total", True))]
+
+
+def test_propose_as_json_and_without_the_check(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+
+    result = CliRunner().invoke(
+        cli,
+        ["catalog", "propose", "measure:sum:shop.orders.total", "--no-verify",
+         "--json-output"],
+    )
+
+    assert result.exit_code == 0, result.output
+    contract = json.loads(result.output)
+    assert contract["outcome"] == "admitted"
+    assert contract["changes"] == PROPOSAL["changes"]
+    assert FakeClient.calls == [("propose", ("measure:sum:shop.orders.total", False))]
+
+
+def test_propose_says_why_nothing_is_proposed(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.proposal = {
+        **PROPOSAL,
+        "status": "blocked",
+        "reason": "its SQL could not be read",
+        "check": None,
+        "changes": [],
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "propose", "metric:api_metric_3"])
+
+    assert result.exit_code == 0, result.output
+    assert "nothing proposed (blocked: its SQL could not be read)" in result.output
+
+
+def test_propose_for_a_gap_the_file_does_not_have(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.proposal = {
+        "success": False,
+        "error_code": "CATALOG_GAP_NOT_FOUND",
+        "error": "The catalog sent has no gap `base:gone`.",
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "propose", "base:gone"])
+
+    assert result.exit_code != 0
+    assert "CATALOG_GAP_NOT_FOUND" in result.output
+    assert "qluent catalog gaps --json-output" in result.output
+
+
+def test_asking_again_sends_the_last_proposal_with_the_feedback(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    gap = "measure:sum:shop.orders.total"
+    CliRunner().invoke(cli, ["catalog", "propose", gap])
+    assert FakeClient.asked_again == {"feedback": None, "previous": None}
+
+    FakeClient.proposal = {**PROPOSAL, "feedback_applied": True}
+    result = CliRunner().invoke(
+        cli,
+        ["catalog", "propose", gap, "--feedback", "Only paid orders.", "--json-output"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert FakeClient.asked_again["feedback"] == "Only paid orders."
+    # What was proposed before, as it was printed.
+    assert "add metric total:" in FakeClient.asked_again["previous"]
+    assert "aggregate: sum" in FakeClient.asked_again["previous"]
+    contract = json.loads(result.output)
+    assert contract["feedback_applied"] is True
+    assert contract["previous_sent"] is True
+
+
+def test_feedback_that_reached_nobody_is_said(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    # A gap closed by rule: the backend answers feedback_applied false.
+    result = CliRunner().invoke(
+        cli, ["catalog", "propose", "offer:orders>lines", "--feedback", "Only gfv."]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "The feedback did not reach the assistant" in result.output
+    # Nothing was proposed before for this gap, so nothing was sent as such.
+    assert FakeClient.asked_again["previous"] is None
+
+
+def test_feedback_to_a_backend_that_does_not_take_it_says_so(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    request = httpx.Request("POST", "https://api.example/gaps/propose/")
+    FakeClient.proposal_error = httpx.HTTPStatusError(
+        "unprocessable", request=request, response=httpx.Response(422, request=request)
+    )
+
+    result = CliRunner().invoke(
+        cli, ["catalog", "propose", "base:orders", "--feedback", "One row per order."]
+    )
+
+    assert result.exit_code != 0
+    assert "does not take feedback on a proposal yet" in result.output
+
+
+def test_a_proposal_for_one_file_is_not_sent_for_another(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    (wired / "other.yml").write_text(CATALOG)
+    gap = "measure:sum:shop.orders.total"
+    CliRunner().invoke(cli, ["catalog", "propose", gap])
+
+    # The same gap in another file of the same project: nothing was proposed
+    # for it yet.
+    CliRunner().invoke(cli, ["catalog", "propose", gap, "other.yml", "--feedback", "x"])
+
+    assert FakeClient.asked_again["previous"] is None
+
+
+def test_a_proposal_that_cannot_be_kept_leaves_none_behind(wired, monkeypatch):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    gap = "measure:sum:shop.orders.total"
+    CliRunner().invoke(cli, ["catalog", "propose", gap])
+
+    def fail(src, dst):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(catalog_source.os, "replace", fail)
+        result = CliRunner().invoke(cli, ["catalog", "propose", gap])
+    assert result.exit_code == 0, result.output
+    assert not list((wired / ".qluent" / "proposals").glob("*"))
+
+    # The earlier proposal is no longer the last one, so it is not sent as it.
+    result = CliRunner().invoke(cli, ["catalog", "propose", gap, "--feedback", "x"])
+    assert result.exit_code == 0, result.output
+    assert FakeClient.asked_again == {"feedback": "x", "previous": None}
+    # ...and after that run, the proposal it got is kept again.
+    assert len(list((wired / ".qluent" / "proposals").glob("*.txt"))) == 1
+
+
+def test_a_kept_proposal_that_is_not_text_is_left_out(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    gap = "measure:sum:shop.orders.total"
+    CliRunner().invoke(cli, ["catalog", "propose", gap])
+    (kept,) = (wired / ".qluent" / "proposals").glob("*.txt")
+    kept.write_bytes(b"\xff\xfe not text")
+
+    result = CliRunner().invoke(cli, ["catalog", "propose", gap, "--feedback", "x"])
+
+    # The feedback still goes; only the unreadable proposal does not.
+    assert result.exit_code == 0, result.output
+    assert FakeClient.asked_again == {"feedback": "x", "previous": None}
+
+
+def test_an_update_says_which_parts_are_new(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.proposal = {
+        **PROPOSAL,
+        "changes": [
+            {
+                "verb": "update",
+                "kind": "metric",
+                "name": "gmv",
+                "fields_changed": ["description", "source_metric_id"],
+                "before": "aggregate: sum",
+                "after": "description: Paid order totals.\naggregate: sum",
+            }
+        ],
+    }
+
+    result = CliRunner().invoke(cli, ["catalog", "propose", "metric:api_metric_1"])
+
+    assert "update metric gmv (changed: description, source_metric_id):" in (
+        result.output
+    )
+
+
+# --- gaps -------------------------------------------------------------------
+
+GAPS = [
+    {
+        "id": "measure:sum:shop.orders.total",
+        "kind": "measure",
+        "title": "Add total of total",
+        "brief": "Add exactly one metric: aggregate `sum`, column `total`.",
+        "tables": ["shop.orders"],
+        "blocked": None,
+        "uses": 4,
+    },
+    {
+        "id": "metric:api_metric_3",
+        "kind": "metric",
+        "title": "Add Net revenue",
+        "brief": "",
+        "tables": [],
+        "blocked": "its SQL could not be read",
+        "uses": 0,
+    },
+]
+
+
+def test_gaps_lists_what_the_file_is_missing(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.gaps = {"success": True, "gaps": GAPS}
+
+    result = CliRunner().invoke(cli, ["catalog", "gaps"])
+
+    assert result.exit_code == 0, result.output
+    assert "has 2 gap(s)" in result.output
+    assert "[measure] Add total of total (used by 4 validated queries)" in result.output
+    assert "[metric] Add Net revenue -- blocked: its SQL could not be read" in (
+        result.output
+    )
+    # The file is what is looked at, not the live catalog.
+    assert FakeClient.calls == [("gaps", CATALOG)]
+
+
+def test_gaps_as_json_carries_what_to_change(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.gaps = {"success": True, "gaps": GAPS}
+
+    result = CliRunner().invoke(cli, ["catalog", "gaps", "--json-output"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {
+        "status": "ok",
+        "contract_kind": "catalog_source",
+        "file": "query_catalog.yml",
+        "gaps": GAPS,
+    }
+
+
+def test_gaps_of_a_complete_catalog_says_so(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+
+    result = CliRunner().invoke(cli, ["catalog", "gaps"])
+
+    assert result.exit_code == 0, result.output
+    assert "has no gaps" in result.output
+
+
+def test_gaps_on_a_backend_without_them_says_so(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    request = httpx.Request("POST", "https://api.example/query-catalog/gaps/")
+    FakeClient.gaps_error = httpx.HTTPStatusError(
+        "not found", request=request, response=httpx.Response(404, request=request)
+    )
+
+    result = CliRunner().invoke(cli, ["catalog", "gaps"])
+
+    assert result.exit_code != 0
+    assert "does not serve catalog gaps yet" in result.output
 
 
 def test_validate_passes_the_comparison_on_when_the_backend_makes_it(wired):

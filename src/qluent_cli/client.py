@@ -29,6 +29,7 @@ from qluent_cli.rca_contracts import RCAOutput, enrich_rca_output
 
 _INVESTIGATE_TIMEOUT = 300.0
 _QUERY_TIMEOUT = 300.0
+_PROPOSE_TIMEOUT = 300.0
 _PROGRESS_INTERVAL_SECONDS = 30.0
 
 # Heartbeat callback used by `investigate_tree` to surface that a long-running
@@ -496,7 +497,10 @@ class QluentClient:
     # Statuses the catalog source endpoints use to refuse a request with an
     # explanation (not a catalog, not an owner, moved on, has problems). They
     # are returned as payloads so the command can show the backend's reason.
-    _CATALOG_SOURCE_REFUSALS = (400, 403, 409, 422)
+    # 404 is here for a refusal that says so (a gap the catalog does not
+    # have). A backend without the route answers 404 with no error code, which
+    # is not taken for a refusal below and is raised.
+    _CATALOG_SOURCE_REFUSALS = (400, 403, 404, 409, 422)
 
     def _catalog_source_payload(self, resp: httpx.Response) -> dict[str, Any]:
         if resp.status_code in self._CATALOG_SOURCE_REFUSALS:
@@ -523,6 +527,45 @@ class QluentClient:
             f"{self._base}/query-catalog/source/validate/",
             params={"user_email": self._config.user_email},
             json={"section": section},
+        )
+        return self._catalog_source_payload(resp)
+
+    def catalog_gaps(self, section: str) -> dict[str, Any]:
+        """What a catalog document is missing or has wrong."""
+        resp = self._client.post(
+            f"{self._base}/query-catalog/gaps/",
+            params={"user_email": self._config.user_email},
+            json={"section": section},
+        )
+        return self._catalog_source_payload(resp)
+
+    def propose_catalog_gap(
+        self,
+        section: str,
+        gap_id: str,
+        *,
+        verify: bool = True,
+        feedback: str | None = None,
+        previous: str | None = None,
+    ) -> dict[str, Any]:
+        """How the catalog assistant would close one gap in a catalog.
+
+        With ``feedback`` it is asked again: what was wrong with ``previous``,
+        the proposal it gave before.
+        """
+        body: dict[str, Any] = {"section": section, "gap_id": gap_id, "verify": verify}
+        # Left out rather than sent empty, so a backend that does not take
+        # feedback yet still answers a first ask.
+        if feedback:
+            body["feedback"] = feedback
+            if previous:
+                body["previous"] = previous
+        resp = self._client.post(
+            f"{self._base}/query-catalog/gaps/propose/",
+            params={"user_email": self._config.user_email},
+            json=body,
+            # A model call, then a check on real rows.
+            timeout=_PROPOSE_TIMEOUT,
         )
         return self._catalog_source_payload(resp)
 

@@ -105,6 +105,8 @@ changes to it in pull requests, and deploy it from CI:
 ```bash
 qluent catalog pull       # write the live catalog to query_catalog.yml
 qluent catalog status     # is the file the live catalog?
+qluent catalog gaps       # what is the file missing or has wrong?
+qluent catalog propose ID # how the catalog assistant would close one gap
 qluent catalog validate   # check the file; exits 1 when it has problems
 qluent catalog push       # make the file the live catalog
 ```

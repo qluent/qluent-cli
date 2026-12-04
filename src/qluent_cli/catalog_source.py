@@ -1,4 +1,5 @@
-"""Catalog source commands: `qluent catalog pull`, `status`, `validate` and `push`.
+"""Catalog source commands: `qluent catalog pull`, `status`, `gaps`,
+`validate` and `push`.
 
 `qluent catalog` on its own shows the vocabulary an agent authors plans
 against. These work on the catalog itself -- the document a project owner
@@ -59,7 +60,9 @@ def _fail(payload: dict[str, Any], default_message: str) -> click.ClickException
     return click.ClickException(message)
 
 
-def _call(request, *args, **kwargs) -> dict[str, Any]:
+def _call(
+    request, *args, not_served: str = "the catalog source", **kwargs
+) -> dict[str, Any]:
     """Run a client call, turning transport and server failures into one
     readable error. Refusals the backend explains come back as payloads."""
     try:
@@ -68,7 +71,7 @@ def _call(request, *args, **kwargs) -> dict[str, Any]:
         status = exc.response.status_code
         if status in (404, 405):
             raise click.ClickException(
-                "This Qluent backend does not serve the catalog source yet "
+                f"This Qluent backend does not serve {not_served} yet "
                 f"(HTTP {status})."
             ) from exc
         raise click.ClickException(
@@ -210,6 +213,52 @@ def status(file: str, as_json: bool) -> None:
         if matches
         else f"{file} differs from the live catalog ({version})."
     )
+    render(Result(json_payload=contract, human=human), as_json=as_json)
+
+
+@click.command("gaps")
+@click.argument("file", default=DEFAULT_CATALOG_FILE)
+@click.option("--json-output", "as_json", is_flag=True, help="Output raw JSON")
+def gaps(file: str, as_json: bool) -> None:
+    """List what a catalog file is missing or has wrong.
+
+    The list the catalog assistant in the app works through: broken items,
+    enabled tables no base reads, measures the project's validated queries use
+    that no metric defines, saved metrics with no catalog metric, dated bases
+    with no time breakdowns, and metrics another base could offer too.
+
+    Read-only, and it changes nothing: each gap says what to change, and the
+    change is made in the file. A gap marked blocked cannot be closed in the
+    catalog as things stand.
+    """
+    section = _read_catalog_file(file)
+    client = QluentClient(load_config())
+    payload = _call(client.catalog_gaps, section, not_served="catalog gaps")
+    if not payload.get("success", False):
+        raise _fail(payload, "could not list the catalog's gaps")
+
+    found = list(payload.get("gaps") or [])
+    contract = {
+        "status": "ok",
+        "contract_kind": CONTRACT_KIND,
+        "file": file,
+        "gaps": found,
+    }
+
+    def human() -> str:
+        if not found:
+            return f"{file} has no gaps."
+        lines = [f"{file} has {len(found)} gap(s):"]
+        for gap in found:
+            line = f"  - [{gap.get('kind')}] {gap.get('title')}"
+            if gap.get("uses"):
+                line += f" (used by {gap['uses']} validated queries)"
+            if gap.get("blocked"):
+                line += f" -- blocked: {gap['blocked']}"
+            lines.append(line)
+        lines.append("Pass --json-output for what to change for each.")
+        return "\n".join(lines)
+
     render(Result(json_payload=contract, human=human), as_json=as_json)
 
 

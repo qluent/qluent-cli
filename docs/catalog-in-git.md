@@ -11,6 +11,7 @@ Three commands do the work. All of them need the configured user
 ```bash
 qluent catalog pull                 # write the live catalog to query_catalog.yml
 qluent catalog status               # is the file the live catalog?
+qluent catalog gaps                 # what is the file missing or has wrong?
 qluent catalog validate             # check the file; exits 1 when it has problems
 qluent catalog push                 # make the file the live catalog
 ```
@@ -68,6 +69,22 @@ a catalog's items, its comments and its layout are not stored, so a pulled
 copy can read differently from your file while being the same catalog. The
 two files match as text only when yours happens to be written exactly as the
 backend writes it. `status` compares what the catalog says.
+
+## What is the file missing?
+
+```bash
+qluent catalog gaps
+```
+
+It lists what the catalog assistant in the app would work through: broken
+items, enabled tables no base reads, measures the project's validated queries
+use that no metric defines, saved metrics with no catalog metric, dated bases
+with no time breakdowns, and metrics another base could offer too.
+
+It reads the file and changes nothing. With `--json-output` each gap carries a
+`brief` saying what to change; make the change in the file, check it with
+`qluent catalog validate`, and run `gaps` again to see it gone. A gap marked
+`blocked` cannot be closed in the catalog as things stand, and says why.
 
 ## What a push does
 

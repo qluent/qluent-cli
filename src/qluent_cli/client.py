@@ -526,6 +526,15 @@ class QluentClient:
         )
         return self._catalog_source_payload(resp)
 
+    def catalog_gaps(self, section: str) -> dict[str, Any]:
+        """What a catalog document is missing or has wrong."""
+        resp = self._client.post(
+            f"{self._base}/query-catalog/gaps/",
+            params={"user_email": self._config.user_email},
+            json={"section": section},
+        )
+        return self._catalog_source_payload(resp)
+
     def save_catalog_source(
         self,
         section: str,

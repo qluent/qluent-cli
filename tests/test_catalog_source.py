@@ -32,6 +32,8 @@ class FakeClient:
     source: dict[str, Any] = {}
     validation: dict[str, Any] = {}
     saved: dict[str, Any] = {}
+    gaps: dict[str, Any] = {}
+    gaps_error: Exception | None = None
     calls: list[tuple[str, Any]] = []
 
     def __init__(self, config: QluentConfig) -> None:
@@ -44,6 +46,12 @@ class FakeClient:
     def validate_catalog_source(self, section: str) -> dict[str, Any]:
         type(self).calls.append(("validate", section))
         return dict(type(self).validation)
+
+    def catalog_gaps(self, section: str) -> dict[str, Any]:
+        type(self).calls.append(("gaps", section))
+        if type(self).gaps_error is not None:
+            raise type(self).gaps_error
+        return dict(type(self).gaps)
 
     def save_catalog_source(self, section: str, **kwargs: Any) -> dict[str, Any]:
         type(self).calls.append(("save", {"section": section, **kwargs}))
@@ -62,6 +70,8 @@ def wired(monkeypatch, tmp_path):
     FakeClient.source = {"success": True, "section": CATALOG, "version_id": 23}
     FakeClient.validation = {"success": True, "loads_cleanly": True, "problems": []}
     FakeClient.saved = {"success": True, "section": CATALOG, "version_id": 24}
+    FakeClient.gaps = {"success": True, "gaps": []}
+    FakeClient.gaps_error = None
     return tmp_path
 
 
@@ -186,6 +196,83 @@ def test_status_on_a_backend_that_does_not_compare_says_so(wired):
     # Not "differs": an older backend has not compared anything.
     assert result.exit_code != 0
     assert "does not say whether a catalog is the live one" in result.output
+
+
+# --- gaps -------------------------------------------------------------------
+
+GAPS = [
+    {
+        "id": "measure:sum:shop.orders.total",
+        "kind": "measure",
+        "title": "Add total of total",
+        "brief": "Add exactly one metric: aggregate `sum`, column `total`.",
+        "tables": ["shop.orders"],
+        "blocked": None,
+        "uses": 4,
+    },
+    {
+        "id": "metric:api_metric_3",
+        "kind": "metric",
+        "title": "Add Net revenue",
+        "brief": "",
+        "tables": [],
+        "blocked": "its SQL could not be read",
+        "uses": 0,
+    },
+]
+
+
+def test_gaps_lists_what_the_file_is_missing(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.gaps = {"success": True, "gaps": GAPS}
+
+    result = CliRunner().invoke(cli, ["catalog", "gaps"])
+
+    assert result.exit_code == 0, result.output
+    assert "has 2 gap(s)" in result.output
+    assert "[measure] Add total of total (used by 4 validated queries)" in result.output
+    assert "[metric] Add Net revenue -- blocked: its SQL could not be read" in (
+        result.output
+    )
+    # The file is what is looked at, not the live catalog.
+    assert FakeClient.calls == [("gaps", CATALOG)]
+
+
+def test_gaps_as_json_carries_what_to_change(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    FakeClient.gaps = {"success": True, "gaps": GAPS}
+
+    result = CliRunner().invoke(cli, ["catalog", "gaps", "--json-output"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {
+        "status": "ok",
+        "contract_kind": "catalog_source",
+        "file": "query_catalog.yml",
+        "gaps": GAPS,
+    }
+
+
+def test_gaps_of_a_complete_catalog_says_so(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+
+    result = CliRunner().invoke(cli, ["catalog", "gaps"])
+
+    assert result.exit_code == 0, result.output
+    assert "has no gaps" in result.output
+
+
+def test_gaps_on_a_backend_without_them_says_so(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    request = httpx.Request("POST", "https://api.example/query-catalog/gaps/")
+    FakeClient.gaps_error = httpx.HTTPStatusError(
+        "not found", request=request, response=httpx.Response(404, request=request)
+    )
+
+    result = CliRunner().invoke(cli, ["catalog", "gaps"])
+
+    assert result.exit_code != 0
+    assert "does not serve catalog gaps yet" in result.output
 
 
 def test_validate_passes_the_comparison_on_when_the_backend_makes_it(wired):

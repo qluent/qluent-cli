@@ -66,7 +66,11 @@ def _fail(payload: dict[str, Any], default_message: str) -> click.ClickException
 
 
 def _call(
-    request, *args, not_served: str = "the catalog source", **kwargs
+    request,
+    *args,
+    not_served: str = "the catalog source",
+    not_understood: str | None = None,
+    **kwargs,
 ) -> dict[str, Any]:
     """Run a client call, turning transport and server failures into one
     readable error. Refusals the backend explains come back as payloads."""
@@ -79,6 +83,10 @@ def _call(
                 f"This Qluent backend does not serve {not_served} yet "
                 f"(HTTP {status})."
             ) from exc
+        if status == 422 and not_understood:
+            # A request the backend's schema turns down outright, as an older
+            # one does with a field it does not know.
+            raise click.ClickException(not_understood) from exc
         raise click.ClickException(
             f"API error {status}: {exc.response.text[:500]}"
         ) from exc
@@ -363,14 +371,18 @@ def propose(
         feedback=feedback,
         previous=previous,
         not_served="catalog gap proposals",
+        not_understood=(
+            "This Qluent backend does not take feedback on a proposal yet; it "
+            "needs a newer backend. Nothing was asked."
+            if feedback
+            else None
+        ),
     )
     if not payload.get("success", False):
         raise _fail(payload, "could not get a proposal for the gap")
 
     changes = list(payload.get("changes") or [])
     problems = list(payload.get("introduced_problems") or [])
-    # Only a backend that takes feedback says so; one that does not has
-    # answered as if none was given.
     feedback_applied = bool(payload.get("feedback_applied")) if feedback else None
     text = _proposal_text(changes)
     if changes:
@@ -398,8 +410,8 @@ def propose(
         if feedback and not feedback_applied:
             lines.append(
                 "The feedback did not reach the assistant: this gap is closed "
-                "by rule, not by a model, or the backend does not take "
-                "feedback yet. This is what it proposes regardless.\n"
+                "by rule, not by a model. This is what it proposes "
+                "regardless.\n"
             )
         if not changes:
             reason = payload.get("reason") or "no reason given"

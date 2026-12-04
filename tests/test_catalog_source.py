@@ -35,6 +35,7 @@ class FakeClient:
     gaps: dict[str, Any] = {}
     proposal: dict[str, Any] = {}
     asked_again: dict[str, Any] = {}
+    proposal_error: Exception | None = None
     gaps_error: Exception | None = None
     calls: list[tuple[str, Any]] = []
 
@@ -60,6 +61,8 @@ class FakeClient:
     ) -> dict[str, Any]:
         type(self).calls.append(("propose", (gap_id, verify)))
         type(self).asked_again = asked_again
+        if type(self).proposal_error is not None:
+            raise type(self).proposal_error
         return dict(type(self).proposal)
 
     def save_catalog_source(self, section: str, **kwargs: Any) -> dict[str, Any]:
@@ -83,6 +86,7 @@ def wired(monkeypatch, tmp_path):
     FakeClient.gaps_error = None
     FakeClient.proposal = dict(PROPOSAL)
     FakeClient.asked_again = {}
+    FakeClient.proposal_error = None
     # Proposals are remembered under the config directory; keep it out of
     # the real one.
     monkeypatch.setattr(catalog_source, "CONFIG_DIR", tmp_path / ".qluent")
@@ -323,7 +327,7 @@ def test_asking_again_sends_the_last_proposal_with_the_feedback(wired):
 
 def test_feedback_that_reached_nobody_is_said(wired):
     (wired / "query_catalog.yml").write_text(CATALOG)
-    # An older backend, or a gap closed by rule: no feedback_applied.
+    # A gap closed by rule: the backend answers feedback_applied false.
     result = CliRunner().invoke(
         cli, ["catalog", "propose", "offer:orders>lines", "--feedback", "Only gfv."]
     )
@@ -332,6 +336,21 @@ def test_feedback_that_reached_nobody_is_said(wired):
     assert "The feedback did not reach the assistant" in result.output
     # Nothing was proposed before for this gap, so nothing was sent as such.
     assert FakeClient.asked_again["previous"] is None
+
+
+def test_feedback_to_a_backend_that_does_not_take_it_says_so(wired):
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    request = httpx.Request("POST", "https://api.example/gaps/propose/")
+    FakeClient.proposal_error = httpx.HTTPStatusError(
+        "unprocessable", request=request, response=httpx.Response(422, request=request)
+    )
+
+    result = CliRunner().invoke(
+        cli, ["catalog", "propose", "base:orders", "--feedback", "One row per order."]
+    )
+
+    assert result.exit_code != 0
+    assert "does not take feedback on a proposal yet" in result.output
 
 
 def test_an_update_says_which_parts_are_new(wired):

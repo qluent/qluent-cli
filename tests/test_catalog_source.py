@@ -590,6 +590,158 @@ def test_push_bases_itself_on_the_live_version(wired):
     ]
 
 
+# A project whose catalog the app owns: the editor saves it too, so a push
+# has to name the version its file was edited from.
+APP_OWNED = {
+    "success": True,
+    "section": CATALOG,
+    "version_id": 23,
+    "managed_from_repository": False,
+}
+
+
+def test_pull_says_when_the_catalog_is_deployed_from_a_repository(wired):
+    FakeClient.source = {**APP_OWNED, "managed_from_repository": True}
+
+    result = CliRunner().invoke(cli, ["catalog", "pull", "--json-output"])
+
+    assert json.loads(result.output)["managed_from_repository"] is True
+    assert "change it there" in CliRunner().invoke(cli, ["catalog", "pull"]).output
+
+
+def test_pull_of_a_catalog_the_app_owns_says_so(wired):
+    FakeClient.source = dict(APP_OWNED)
+
+    result = CliRunner().invoke(cli, ["catalog", "pull", "--json-output"])
+
+    assert json.loads(result.output)["managed_from_repository"] is False
+
+
+def test_push_after_a_pull_names_the_version_pulled(wired):
+    FakeClient.source = dict(APP_OWNED)
+    assert CliRunner().invoke(cli, ["catalog", "pull"]).exit_code == 0
+    (wired / "query_catalog.yml").write_text(CATALOG + "# changed\n")
+    # Someone saved in the app meanwhile. The push must still say 23, so that
+    # the backend refuses it rather than undo their change.
+    FakeClient.source = {**APP_OWNED, "version_id": 30}
+
+    result = CliRunner().invoke(cli, ["catalog", "push", "--summary", "Change"])
+
+    assert result.exit_code == 0, result.output
+    assert _saves()[0]["base_version_id"] == 23
+
+
+def test_push_of_a_file_nothing_is_known_about_is_refused(wired):
+    FakeClient.source = dict(APP_OWNED)
+    (wired / "query_catalog.yml").write_text(CATALOG)
+
+    result = CliRunner().invoke(cli, ["catalog", "push"])
+
+    assert result.exit_code != 0
+    assert _saves() == []
+    assert "Nothing was pushed" in result.output
+    assert "--base-version 23" in result.output
+
+
+def test_push_after_a_status_that_matched_names_that_version(wired):
+    FakeClient.source = dict(APP_OWNED)
+    FakeClient.validation = {
+        "success": True,
+        "loads_cleanly": True,
+        "problems": [],
+        "matches_live": True,
+        "live_version_id": 23,
+    }
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    assert CliRunner().invoke(cli, ["catalog", "status"]).exit_code == 0
+    FakeClient.source = {**APP_OWNED, "version_id": 30}
+
+    result = CliRunner().invoke(cli, ["catalog", "push"])
+
+    assert result.exit_code == 0, result.output
+    assert _saves()[0]["base_version_id"] == 23
+
+
+def test_a_status_that_differs_says_nothing_about_the_files_version(wired):
+    FakeClient.source = dict(APP_OWNED)
+    FakeClient.validation = {
+        "success": True,
+        "loads_cleanly": True,
+        "problems": [],
+        "matches_live": False,
+        "live_version_id": 23,
+    }
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    assert CliRunner().invoke(cli, ["catalog", "status"]).exit_code == 0
+
+    result = CliRunner().invoke(cli, ["catalog", "push"])
+
+    assert result.exit_code != 0
+    assert _saves() == []
+
+
+def test_a_second_push_starts_from_the_first(wired):
+    FakeClient.source = dict(APP_OWNED)
+    assert CliRunner().invoke(cli, ["catalog", "pull"]).exit_code == 0
+    assert CliRunner().invoke(cli, ["catalog", "push"]).exit_code == 0
+
+    result = CliRunner().invoke(cli, ["catalog", "push"])
+
+    assert result.exit_code == 0, result.output
+    assert [save["base_version_id"] for save in _saves()] == [23, 24]
+
+
+def test_the_version_is_kept_per_file(wired):
+    FakeClient.source = dict(APP_OWNED)
+    assert CliRunner().invoke(cli, ["catalog", "pull", "-o", "a.yml"]).exit_code == 0
+    (wired / "b.yml").write_text(CATALOG)
+
+    result = CliRunner().invoke(cli, ["catalog", "push", "b.yml"])
+
+    assert result.exit_code != 0
+    assert _saves() == []
+
+
+def test_pull_to_stdout_notes_no_version(wired):
+    FakeClient.source = dict(APP_OWNED)
+    assert CliRunner().invoke(cli, ["catalog", "pull", "-o", "-"]).exit_code == 0
+    (wired / "query_catalog.yml").write_text(CATALOG)
+
+    result = CliRunner().invoke(cli, ["catalog", "push"])
+
+    assert result.exit_code != 0
+    assert _saves() == []
+
+
+def test_first_catalog_of_a_project_needs_no_version(wired):
+    FakeClient.source = {
+        "success": True,
+        "section": "",
+        "version_id": None,
+        "managed_from_repository": False,
+    }
+    (wired / "query_catalog.yml").write_text(CATALOG)
+
+    result = CliRunner().invoke(cli, ["catalog", "push"])
+
+    assert result.exit_code == 0, result.output
+    assert _saves()[0]["base_version_id"] is None
+
+
+def test_push_from_a_repository_is_based_on_what_is_live(wired):
+    # Managed from a repository, the file is the only writer: a version noted
+    # by an old pull on this machine must not get in a deploy's way.
+    managed = {**APP_OWNED, "managed_from_repository": True}
+    FakeClient.source = dict(managed)
+    assert CliRunner().invoke(cli, ["catalog", "pull"]).exit_code == 0
+    FakeClient.source = {**managed, "version_id": 30}
+
+    result = CliRunner().invoke(cli, ["catalog", "push"])
+
+    assert result.exit_code == 0, result.output
+    assert _saves()[0]["base_version_id"] == 30
+
+
 def test_push_with_an_explicit_base_does_not_read_the_live_one(wired):
     (wired / "query_catalog.yml").write_text(CATALOG)
 

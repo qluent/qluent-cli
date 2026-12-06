@@ -3,8 +3,14 @@
 
 `qluent catalog` on its own shows the vocabulary an agent authors plans
 against. These work on the catalog itself -- the document a project owner
-edits -- so it can live as a file in a repository: pull it, change it in a
-pull request, check it in CI, push it on merge.
+edits -- as a file: pull it, change it, check it, push it. That file can be a
+working copy on an owner's machine, or live in a repository and be checked in
+CI and pushed on merge.
+
+A push names the catalog version the file was edited from, and the backend
+refuses it when that is no longer the live one. `pull` notes that version
+beside the CLI's config, so a push made later cannot undo a change someone
+saved in the app in between.
 
 The file is opaque here. The backend parses and validates it, so what a check
 in CI accepts is exactly what a push will accept.
@@ -43,8 +49,9 @@ _REMEDIATION_HINTS = {
     ),
     "CATALOG_CONFLICT": (
         "Someone saved the catalog after the version this push was based on. "
-        "Run `qluent catalog pull` to see what is live, bring that change into "
-        "your file, and push again."
+        "Run `qluent catalog pull --output <another file>` to see what is "
+        "live without overwriting yours, bring that change into your file, "
+        "and push again with `--base-version <the version pull reported>`."
     ),
     "CATALOG_GAP_NOT_FOUND": (
         "Run `qluent catalog gaps --json-output` for the gaps the file has "
@@ -138,6 +145,45 @@ def _fit_summary(summary: str) -> str:
     return summary[: MAX_SUMMARY_LENGTH - 1].rstrip() + "…"
 
 
+def _base_file(project_uuid: str, file: str) -> Path:
+    """Where the catalog version a file was edited from is kept.
+
+    Per project and per file: the same path can hold another project's
+    catalog after `qluent config`, and its version says nothing about this
+    one's.
+    """
+    key = f"{project_uuid}\n{Path(file).resolve()}"
+    name = hashlib.sha256(key.encode()).hexdigest()[:32]
+    return CONFIG_DIR / "catalog-base" / f"{name}.txt"
+
+
+def _remember_base(project_uuid: str, file: str, version_id: Any) -> None:
+    """Note that ``file`` holds catalog version ``version_id``, or forget
+    what was noted when there is no version to name.
+
+    Best effort, like the proposals: a pull whose version cannot be kept is
+    still a pull. A push then finds no version and says so, which is safe;
+    finding the one before it would not be, so that one is removed.
+    """
+    path = _base_file(project_uuid, file)
+    if not isinstance(version_id, int) or isinstance(version_id, bool):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return
+    _remember_proposal(path, str(version_id))
+
+
+def _recall_base(project_uuid: str, file: str) -> int | None:
+    """The catalog version ``file`` was last known to hold, or ``None``."""
+    text = _recall_proposal(_base_file(project_uuid, file))
+    try:
+        return int(text) if text is not None else None
+    except ValueError:
+        return None
+
+
 @click.command("pull")
 @click.option(
     "--output",
@@ -151,10 +197,15 @@ def _fit_summary(summary: str) -> str:
 def pull(output: str, as_json: bool) -> None:
     """Write the project's live catalog to a file.
 
-    The file is the catalog as the editor shows it. Commit it, change it in a
-    pull request, and deploy it with `qluent catalog push`.
+    The file is the catalog as the editor shows it. Change it and make it
+    live with `qluent catalog push`. The version pulled is noted, so that the
+    push is refused if the catalog was changed somewhere else in between.
+
+    This overwrites the file: do not pull onto one that has changes you have
+    not pushed.
     """
-    client = QluentClient(load_config())
+    config = load_config()
+    client = QluentClient(config)
     payload = _call(client.get_catalog_source)
     if not payload.get("success", False):
         raise _fail(payload, "could not read the catalog")
@@ -172,18 +223,26 @@ def pull(output: str, as_json: bool) -> None:
         Path(output).write_text(section, encoding="utf-8")
     except OSError as exc:
         raise click.ClickException(f"Could not write {output}: {exc}") from exc
+    _remember_base(str(config.project_uuid), output, version_id)
     contract = {
         "status": "ok",
         "contract_kind": CONTRACT_KIND,
         "file": output,
         "version_id": version_id,
         "from_build_config": bool(payload.get("from_build_config")),
+        # Whether the catalog is deployed from a repository. A file pulled
+        # outside that repository should then not be pushed: the next deploy
+        # would undo it.
+        "managed_from_repository": bool(payload.get("managed_from_repository")),
     }
     version = f"version {version_id}" if version_id is not None else "no version yet"
-    render(
-        Result(json_payload=contract, human=f"Wrote {output} (catalog {version})."),
-        as_json=as_json,
-    )
+    human = f"Wrote {output} (catalog {version})."
+    if contract["managed_from_repository"]:
+        human += (
+            " This catalog is deployed from a repository: change it there, "
+            "not from this copy."
+        )
+    render(Result(json_payload=contract, human=human), as_json=as_json)
 
 
 @click.command("status")
@@ -202,7 +261,8 @@ def status(file: str, as_json: bool) -> None:
     items, comments and layout are not stored.
     """
     section = _read_catalog_file(file)
-    client = QluentClient(load_config())
+    config = load_config()
+    client = QluentClient(config)
     payload = _call(client.validate_catalog_source, section)
     if not payload.get("success", False):
         raise _fail(payload, "could not compare the catalog")
@@ -214,6 +274,10 @@ def status(file: str, as_json: bool) -> None:
 
     matches = bool(payload["matches_live"])
     version_id = payload.get("live_version_id")
+    if matches:
+        # The file is that version, however it got here (a clone, a copy), so
+        # a change made to it from now on is a change to that version.
+        _remember_base(str(config.project_uuid), file, version_id)
     contract = {
         "status": "ok",
         "contract_kind": CONTRACT_KIND,
@@ -514,8 +578,10 @@ def validate(ctx: click.Context, file: str, as_json: bool) -> None:
     type=int,
     default=None,
     help="The catalog version the file was edited from. The push is refused "
-    "when that is no longer the live one. Defaults to whatever is live now, "
-    "which is the last push once the catalog is managed from a repository.",
+    "when that is no longer the live one. Defaults to the version `qluent "
+    "catalog pull` or `status` last found in the file; once the catalog is "
+    "managed from a repository, to whatever is live now, which is the last "
+    "push.",
 )
 @click.option(
     "--allow-invalid",
@@ -536,15 +602,40 @@ def push(
     the editor. A catalog with validation problems is refused unless
     --allow-invalid is passed. Pushing the catalog that is already live does
     nothing.
+
+    The push is refused when the catalog was changed after the version the
+    file was edited from, so it cannot undo a save made in the app.
     """
     section = _read_catalog_file(file)
-    client = QluentClient(load_config())
+    config = load_config()
+    project_uuid = str(config.project_uuid)
+    client = QluentClient(config)
 
     if base_version is None:
         live = _call(client.get_catalog_source)
         if not live.get("success", False):
             raise _fail(live, "could not read the catalog")
-        base_version = live.get("version_id")
+        live_version = live.get("version_id")
+        # A backend from before the handover existed does not say; it saved
+        # on the live version, so that is kept for it.
+        if live.get("managed_from_repository", True) or live_version is None:
+            # Managed from a repository, the file is the only place the
+            # catalog is changed, so what is live is the last push. And with
+            # no version at all there is nothing a push could undo.
+            base_version = live_version
+        else:
+            base_version = _recall_base(project_uuid, file)
+            if base_version is None:
+                raise click.ClickException(
+                    f"Nothing says which catalog version {file} was edited "
+                    "from, so a push could undo a change saved in the app "
+                    "since. Nothing was pushed.\n"
+                    f"The live catalog is version {live_version}. If {file} "
+                    "was edited from it, push again with "
+                    f"`--base-version {live_version}`. Otherwise run `qluent "
+                    "catalog pull --output <another file>`, bring your change "
+                    "into that file, and push it."
+                )
 
     payload = _call(
         client.save_catalog_source,
@@ -562,6 +653,8 @@ def push(
 
     unchanged = bool(payload.get("unchanged"))
     version_id = payload.get("version_id")
+    # The file is now that version: the next push from it starts there.
+    _remember_base(project_uuid, file, version_id)
     contract = {
         "status": "ok",
         "contract_kind": CONTRACT_KIND,

@@ -21,9 +21,11 @@ Each takes a file path if yours is not `query_catalog.yml`
 
 ## Getting started
 
-A catalog has one place it is changed: the app, or a repository. It starts
-with the app, and `qluent catalog push` is refused until a project owner hands
-it over. `pull` and `validate` work either way, so set the repository up first.
+A catalog deployed from a repository should be changed only there, or the next
+deploy undoes what was saved in the app. So a project owner hands it over,
+and the app stops saving it. `pull` and `validate` work before that, so set
+the repository up first. (To change the catalog from a file without a
+repository, see [catalog-without-a-repository.md](catalog-without-a-repository.md).)
 
 1. Put the catalog in the repository:
 
@@ -122,11 +124,14 @@ at the repository. Use `--summary` to write your own.
   pull request that passes will deploy. `--allow-invalid` pushes it anyway.
 - **Pushing the live catalog does nothing.** No version is made, and the
   command says so.
-- **A push replaces what is live.** It is based on whatever version is live
-  at that moment. Once the catalog is handed over the app no longer saves it,
-  so the live version is always the last push. To have a push refused unless
-  the live version is the one you expect, pass it:
+- **A push replaces what is live.** Once the catalog is handed over the app no
+  longer saves it, so the live version is always the last push, and a push is
+  based on whatever version is live at that moment. To have a push refused
+  unless the live version is the one you expect, pass it:
   `qluent catalog push --base-version 23`.
+- **Before the handover a push names the version the file was edited from**,
+  and is refused when the catalog was saved in the app since. See
+  [catalog-without-a-repository.md](catalog-without-a-repository.md).
 
 ## GitHub Actions
 

@@ -40,7 +40,7 @@ def test_offer_install_skips_when_flag_false(monkeypatch):
     monkeypatch.setattr(
         plugin_module,
         "install_claude_plugin",
-        lambda: setattr(called, "value", True) or True,
+        lambda: setattr(called, "value", True) or plugin_module.PLUGIN_ID,
     )
 
     plugin_module.offer_claude_plugin_install(False)
@@ -51,11 +51,11 @@ def test_offer_install_skips_when_flag_false(monkeypatch):
 def test_offer_install_runs_when_flag_true_and_plugin_missing(monkeypatch):
     calls = []
     monkeypatch.setattr(plugin_module, "claude_cli_available", lambda: True)
-    monkeypatch.setattr(plugin_module, "is_claude_plugin_installed", lambda: False)
+    monkeypatch.setattr(plugin_module, "installed_plugin_id", lambda: None)
     monkeypatch.setattr(
         plugin_module,
         "install_claude_plugin",
-        lambda: calls.append("ran") or True,
+        lambda: calls.append("ran") or plugin_module.PLUGIN_ID,
     )
 
     plugin_module.offer_claude_plugin_install(True)
@@ -78,16 +78,18 @@ def test_offer_install_runs_sync_when_already_installed(monkeypatch, capsys):
     install_calls = []
     sync_calls = []
     monkeypatch.setattr(plugin_module, "claude_cli_available", lambda: True)
-    monkeypatch.setattr(plugin_module, "is_claude_plugin_installed", lambda: True)
+    monkeypatch.setattr(
+        plugin_module, "installed_plugin_id", lambda: plugin_module.PLUGIN_ID
+    )
     monkeypatch.setattr(
         plugin_module,
         "install_claude_plugin",
-        lambda: install_calls.append("install") or True,
+        lambda: install_calls.append("install") or plugin_module.PLUGIN_ID,
     )
     monkeypatch.setattr(
         plugin_module,
         "sync_claude_plugin",
-        lambda: sync_calls.append("sync") or True,
+        lambda plugin_id: sync_calls.append("sync") or True,
     )
 
     plugin_module.offer_claude_plugin_install(None)
@@ -101,8 +103,10 @@ def test_offer_install_runs_sync_when_already_installed(monkeypatch, capsys):
 def test_offer_install_falls_back_to_tip_when_sync_fails(monkeypatch, capsys):
     """If sync fails, login still completes and prints the static refresh tip."""
     monkeypatch.setattr(plugin_module, "claude_cli_available", lambda: True)
-    monkeypatch.setattr(plugin_module, "is_claude_plugin_installed", lambda: True)
-    monkeypatch.setattr(plugin_module, "sync_claude_plugin", lambda: False)
+    monkeypatch.setattr(
+        plugin_module, "installed_plugin_id", lambda: plugin_module.PLUGIN_ID
+    )
+    monkeypatch.setattr(plugin_module, "sync_claude_plugin", lambda plugin_id: False)
 
     plugin_module.offer_claude_plugin_install(None)
 
@@ -114,8 +118,10 @@ def test_offer_install_falls_back_to_tip_when_sync_fails(monkeypatch, capsys):
 def test_offer_install_does_not_print_freshness_verdict(monkeypatch, capsys):
     """Regression: the old `Claude Code plugin up to date: …` line is gone."""
     monkeypatch.setattr(plugin_module, "claude_cli_available", lambda: True)
-    monkeypatch.setattr(plugin_module, "is_claude_plugin_installed", lambda: True)
-    monkeypatch.setattr(plugin_module, "sync_claude_plugin", lambda: True)
+    monkeypatch.setattr(
+        plugin_module, "installed_plugin_id", lambda: plugin_module.PLUGIN_ID
+    )
+    monkeypatch.setattr(plugin_module, "sync_claude_plugin", lambda plugin_id: True)
 
     plugin_module.offer_claude_plugin_install(None)
 
@@ -132,7 +138,7 @@ def test_install_claude_plugin_runs_both_steps(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
-    assert plugin_module.install_claude_plugin() is True
+    assert plugin_module.install_claude_plugin() == plugin_module.PLUGIN_ID
     assert commands == [
         ["claude", "plugin", "marketplace", "add", plugin_module.MARKETPLACE_SOURCE],
         ["claude", "plugin", "install", plugin_module.PLUGIN_ID],
@@ -145,7 +151,7 @@ def test_install_claude_plugin_returns_false_on_step_failure(monkeypatch, capsys
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
-    assert plugin_module.install_claude_plugin() is False
+    assert plugin_module.install_claude_plugin() is None
     err = capsys.readouterr().err
     assert "Failed: plugin marketplace add" in err
     assert "boom" in err
@@ -157,7 +163,7 @@ def test_install_claude_plugin_returns_false_on_timeout(monkeypatch, capsys):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
-    assert plugin_module.install_claude_plugin() is False
+    assert plugin_module.install_claude_plugin() is None
     err = capsys.readouterr().err
     assert "timed out" in err
 
@@ -207,11 +213,11 @@ def test_login_install_plugin_flag_invokes_install(
     monkeypatch.chdir(tmp_path)
     called = []
     monkeypatch.setattr(plugin_module, "claude_cli_available", lambda: True)
-    monkeypatch.setattr(plugin_module, "is_claude_plugin_installed", lambda: False)
+    monkeypatch.setattr(plugin_module, "installed_plugin_id", lambda: None)
     monkeypatch.setattr(
         plugin_module,
         "install_claude_plugin",
-        lambda: called.append("ran") or True,
+        lambda: called.append("ran") or plugin_module.PLUGIN_ID,
     )
 
     result = CliRunner().invoke(cli, ["login", "--install-plugin"])
@@ -227,11 +233,11 @@ def test_login_no_install_plugin_skips(
     monkeypatch.chdir(tmp_path)
     called = []
     monkeypatch.setattr(plugin_module, "claude_cli_available", lambda: True)
-    monkeypatch.setattr(plugin_module, "is_claude_plugin_installed", lambda: False)
+    monkeypatch.setattr(plugin_module, "installed_plugin_id", lambda: None)
     monkeypatch.setattr(
         plugin_module,
         "install_claude_plugin",
-        lambda: called.append("ran") or True,
+        lambda: called.append("ran") or plugin_module.PLUGIN_ID,
     )
 
     result = CliRunner().invoke(cli, ["login", "--no-install-plugin"])
@@ -245,11 +251,11 @@ def test_login_prompt_declined(monkeypatch, isolated_config, fake_browser_login,
     (tmp_path / "AGENTS.md").write_text("existing content")
     called = []
     monkeypatch.setattr(plugin_module, "claude_cli_available", lambda: True)
-    monkeypatch.setattr(plugin_module, "is_claude_plugin_installed", lambda: False)
+    monkeypatch.setattr(plugin_module, "installed_plugin_id", lambda: None)
     monkeypatch.setattr(
         plugin_module,
         "install_claude_plugin",
-        lambda: called.append("ran") or True,
+        lambda: called.append("ran") or plugin_module.PLUGIN_ID,
     )
 
     # First "n" declines AGENTS.md overwrite (we created one above),
@@ -267,11 +273,13 @@ def test_login_syncs_plugin_when_already_installed(
     monkeypatch.chdir(tmp_path)
     sync_calls = []
     monkeypatch.setattr(plugin_module, "claude_cli_available", lambda: True)
-    monkeypatch.setattr(plugin_module, "is_claude_plugin_installed", lambda: True)
+    monkeypatch.setattr(
+        plugin_module, "installed_plugin_id", lambda: plugin_module.PLUGIN_ID
+    )
     monkeypatch.setattr(
         plugin_module,
         "sync_claude_plugin",
-        lambda: sync_calls.append("sync") or True,
+        lambda plugin_id: sync_calls.append("sync") or True,
     )
 
     result = CliRunner().invoke(cli, ["login"])
@@ -288,11 +296,13 @@ def test_login_no_install_plugin_skips_sync(
     monkeypatch.chdir(tmp_path)
     sync_calls = []
     monkeypatch.setattr(plugin_module, "claude_cli_available", lambda: True)
-    monkeypatch.setattr(plugin_module, "is_claude_plugin_installed", lambda: True)
+    monkeypatch.setattr(
+        plugin_module, "installed_plugin_id", lambda: plugin_module.PLUGIN_ID
+    )
     monkeypatch.setattr(
         plugin_module,
         "sync_claude_plugin",
-        lambda: sync_calls.append("sync") or True,
+        lambda plugin_id: sync_calls.append("sync") or True,
     )
 
     result = CliRunner().invoke(cli, ["login", "--no-install-plugin"])
@@ -334,3 +344,96 @@ def test_claude_update_subcommand_is_removed():
     result = CliRunner().invoke(cli, ["claude", "update"])
 
     assert result.exit_code != 0
+
+
+# --- the marketplace's old name -------------------------------------------------
+
+
+def _listing(plugin_id: str) -> str:
+    return f"Installed plugins:\n\n  ❯ {plugin_id}\n    Version: 22a20735b2ca\n"
+
+
+@pytest.mark.parametrize(
+    "plugin_id", [plugin_module.PLUGIN_ID, plugin_module.LEGACY_PLUGIN_ID]
+)
+def test_installed_plugin_id_is_the_one_listed(monkeypatch, plugin_id):
+    # `qluent@qluent` is how the legacy id starts; each must be read whole.
+    monkeypatch.setattr(
+        subprocess, "run", lambda cmd, **_: _completed_with_stdout(_listing(plugin_id))
+    )
+
+    assert plugin_module.installed_plugin_id() == plugin_id
+
+
+def test_another_plugin_with_a_similar_id_is_not_ours(monkeypatch):
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **_: _completed_with_stdout(_listing("qluent@qluent-labs")),
+    )
+
+    assert plugin_module.installed_plugin_id() is None
+
+
+def test_sync_of_an_install_from_before_the_rename_uses_its_old_name(monkeypatch):
+    commands = []
+
+    def fake_run(cmd, **_kwargs):
+        commands.append(cmd)
+        return _completed()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert plugin_module.sync_claude_plugin(plugin_module.LEGACY_PLUGIN_ID) is True
+    assert commands == [
+        ["claude", "plugin", "marketplace", "update", "qluent-metric-trees"],
+        ["claude", "plugin", "update", "qluent@qluent-metric-trees"],
+    ]
+
+
+def test_login_syncs_an_install_from_before_the_rename(monkeypatch, capsys):
+    synced = []
+    monkeypatch.setattr(plugin_module, "claude_cli_available", lambda: True)
+    monkeypatch.setattr(
+        plugin_module, "installed_plugin_id", lambda: plugin_module.LEGACY_PLUGIN_ID
+    )
+    monkeypatch.setattr(
+        plugin_module, "sync_claude_plugin", lambda plugin_id: synced.append(plugin_id) or True
+    )
+
+    plugin_module.offer_claude_plugin_install(None)
+
+    assert synced == [plugin_module.LEGACY_PLUGIN_ID]
+    assert "synced: qluent@qluent-metric-trees" in capsys.readouterr().err
+
+
+def test_install_falls_back_to_the_old_name(monkeypatch, capsys):
+    # The marketplace is on this machine under its old name, or the
+    # repository has not been renamed yet: there is no `qluent` to install from.
+    commands = []
+
+    def fake_run(cmd, **_kwargs):
+        commands.append(cmd)
+        failed = cmd[-1] == plugin_module.PLUGIN_ID
+        return _completed(returncode=1 if failed else 0, stderr="not found")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert plugin_module.install_claude_plugin() == plugin_module.LEGACY_PLUGIN_ID
+    assert [cmd[2:] for cmd in commands] == [
+        ["marketplace", "add", plugin_module.MARKETPLACE_SOURCE],
+        ["install", plugin_module.PLUGIN_ID],
+        ["install", plugin_module.LEGACY_PLUGIN_ID],
+    ]
+    assert "Failed" not in capsys.readouterr().err
+
+
+def test_install_that_fails_under_both_names_reports_the_new_one(monkeypatch, capsys):
+    def fake_run(cmd, **_kwargs):
+        ok = cmd[2] == "marketplace"
+        return _completed(returncode=0 if ok else 1, stderr="not found")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert plugin_module.install_claude_plugin() is None
+    assert "Failed: plugin install qluent@qluent" in capsys.readouterr().err

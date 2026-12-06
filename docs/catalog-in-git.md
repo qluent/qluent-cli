@@ -130,7 +130,11 @@ at the repository. Use `--summary` to write your own.
   unless the live version is the one you expect, pass it:
   `qluent catalog push --base-version 23`.
 - **Before the handover a push names the version the file was edited from**,
-  and is refused when the catalog was saved in the app since. See
+  and is refused when the catalog was saved in the app since. The version is
+  the one `pull` or `status` last found in the file on that machine. Where
+  neither has run, such as a fresh clone or a CI runner, the push is refused
+  until you run `qluent catalog status` on a file that is the live catalog,
+  or name the version with `--base-version`. See
   [catalog-without-a-repository.md](catalog-without-a-repository.md).
 
 ## GitHub Actions

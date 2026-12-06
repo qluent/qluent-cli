@@ -31,6 +31,9 @@ A push of a file with no note is refused: nothing says what it was edited
 from, so it could undo a change it never saw. That includes a push from a
 machine that never pulled, such as a CI runner: there, pass `--base-version`.
 
+The one exception is a project with no catalog yet. Its first push needs no
+version, because there is nothing to undo.
+
 ## After a conflict
 
 ```bash

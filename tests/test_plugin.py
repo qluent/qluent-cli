@@ -428,12 +428,18 @@ def test_install_falls_back_to_the_old_name(monkeypatch, capsys):
     assert "Failed" not in capsys.readouterr().err
 
 
-def test_install_that_fails_under_both_names_reports_the_new_one(monkeypatch, capsys):
+def test_install_that_fails_under_both_names_says_why_each_did(monkeypatch, capsys):
     def fake_run(cmd, **_kwargs):
-        ok = cmd[2] == "marketplace"
-        return _completed(returncode=0 if ok else 1, stderr="not found")
+        if cmd[2] == "marketplace":
+            return _completed()
+        why = "no such plugin" if cmd[-1] == plugin_module.PLUGIN_ID else "disk full"
+        return _completed(returncode=1, stderr=why)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
     assert plugin_module.install_claude_plugin() is None
-    assert "Failed: plugin install qluent@qluent" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Failed: plugin install qluent@qluent\n" in err
+    assert "no such plugin" in err
+    assert "Failed: plugin install qluent@qluent-metric-trees" in err
+    assert "disk full" in err

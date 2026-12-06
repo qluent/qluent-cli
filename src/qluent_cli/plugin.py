@@ -127,12 +127,15 @@ def install_claude_plugin() -> str | None:
     ok, message = _run(["claude", "plugin", "install", PLUGIN_ID])
     if ok:
         return PLUGIN_ID
-    legacy_ok, _ = _run(["claude", "plugin", "install", LEGACY_PLUGIN_ID])
+    legacy_ok, legacy_message = _run(["claude", "plugin", "install", LEGACY_PLUGIN_ID])
     if legacy_ok:
         return LEGACY_PLUGIN_ID
-    echo_status(f"  Failed: plugin install {PLUGIN_ID}")
-    if message:
-        echo_status(f"  {message}")
+    # Both were tried, so both are shown: the reason the second failed is not
+    # always the reason the first did.
+    for plugin_id, why in ((PLUGIN_ID, message), (LEGACY_PLUGIN_ID, legacy_message)):
+        echo_status(f"  Failed: plugin install {plugin_id}")
+        if why:
+            echo_status(f"  {why}")
     return None
 
 

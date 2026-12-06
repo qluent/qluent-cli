@@ -10,6 +10,7 @@ versions; it just shells out to Claude Code's idempotent commands.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -18,8 +19,23 @@ import click
 from qluent_cli.output import echo_status
 
 MARKETPLACE_SOURCE = "qluent/qluent-plugin-cc"
-MARKETPLACE_NAME = "qluent-metric-trees"
-PLUGIN_ID = f"qluent@{MARKETPLACE_NAME}"
+PLUGIN_NAME = "qluent"
+MARKETPLACE_NAME = "qluent"
+PLUGIN_ID = f"{PLUGIN_NAME}@{MARKETPLACE_NAME}"
+
+# The marketplace was called this until it was renamed. Claude Code keeps a
+# marketplace under the name it had when it was added, so an install made
+# before the rename is still `qluent@qluent-metric-trees` and is updated under
+# that name. Both are the same plugin from the same repository.
+LEGACY_MARKETPLACE_NAME = "qluent-metric-trees"
+LEGACY_PLUGIN_ID = f"{PLUGIN_NAME}@{LEGACY_MARKETPLACE_NAME}"
+
+# The plugin id as a whole word: `qluent@qluent` is also how the legacy id
+# starts, so a plain substring test would take one for the other.
+_INSTALLED_ID = re.compile(
+    rf"(?<![\w@.-]){re.escape(PLUGIN_NAME)}@"
+    rf"({re.escape(LEGACY_MARKETPLACE_NAME)}|{re.escape(MARKETPLACE_NAME)})(?![\w.-])"
+)
 
 
 def claude_cli_available() -> bool:
@@ -77,37 +93,67 @@ def _capture(cmd: list[str], *, timeout: int = _LIST_TIMEOUT_SECONDS) -> str | N
     return stdout or ""
 
 
-def is_claude_plugin_installed() -> bool:
-    """Return True if `claude plugin list` mentions the qluent plugin."""
+def installed_plugin_id() -> str | None:
+    """The id the qluent plugin is installed under, or None when it is not.
+
+    Read from `claude plugin list`. It is the legacy id for an install made
+    before the marketplace was renamed.
+    """
     output = _capture(["claude", "plugin", "list"])
     if output is None:
-        return False
-    return PLUGIN_ID in output
+        return None
+    found = _INSTALLED_ID.search(output)
+    return found.group(0) if found else None
 
 
-def install_claude_plugin() -> bool:
+def is_claude_plugin_installed() -> bool:
+    """Return True if `claude plugin list` mentions the qluent plugin."""
+    return installed_plugin_id() is not None
+
+
+def install_claude_plugin() -> str | None:
     """Add the marketplace and install the plugin.
 
     Both subcommands are idempotent — they exit 0 with an "already installed"
     message when the marketplace/plugin is already on disk.
+
+    Returns the id it was installed under, or None when it failed. That is
+    the legacy id when the marketplace is on this machine under its old name:
+    Claude Code then has no marketplace called `qluent` to install from.
     """
-    return _run_steps((
-        ["claude", "plugin", "marketplace", "add", MARKETPLACE_SOURCE],
-        ["claude", "plugin", "install", PLUGIN_ID],
-    ))
+    add = ["claude", "plugin", "marketplace", "add", MARKETPLACE_SOURCE]
+    if not _run_steps((add,)):
+        return None
+    ok, message = _run(["claude", "plugin", "install", PLUGIN_ID])
+    if ok:
+        return PLUGIN_ID
+    legacy_ok, legacy_message = _run(["claude", "plugin", "install", LEGACY_PLUGIN_ID])
+    if legacy_ok:
+        return LEGACY_PLUGIN_ID
+    # Both were tried, so both are shown: the reason the second failed is not
+    # always the reason the first did.
+    for plugin_id, why in ((PLUGIN_ID, message), (LEGACY_PLUGIN_ID, legacy_message)):
+        echo_status(f"  Failed: plugin install {plugin_id}")
+        if why:
+            echo_status(f"  {why}")
+    return None
 
 
-def sync_claude_plugin() -> bool:
+def sync_claude_plugin(plugin_id: str = PLUGIN_ID) -> bool:
     """Refresh marketplace metadata and pull the latest plugin version.
 
     Idempotent — no-ops cleanly when nothing has changed upstream. Run from the
     login path on every successful login so users don't have to remember to
     invoke `/plugin marketplace update` manually (third-party marketplaces
     have auto-update off by default in Claude Code).
+
+    ``plugin_id`` is the id the plugin is installed under; its marketplace is
+    the one that is refreshed.
     """
+    marketplace = plugin_id.partition("@")[2]
     return _run_steps((
-        ["claude", "plugin", "marketplace", "update", MARKETPLACE_NAME],
-        ["claude", "plugin", "update", PLUGIN_ID],
+        ["claude", "plugin", "marketplace", "update", marketplace],
+        ["claude", "plugin", "update", plugin_id],
     ))
 
 
@@ -119,9 +165,10 @@ def _manual_hint() -> str:
     )
 
 
-def _refresh_tip() -> str:
+def _refresh_tip(plugin_id: str = PLUGIN_ID) -> str:
+    marketplace = plugin_id.partition("@")[2]
     return (
-        f"Tip: in Claude Code, run /plugin marketplace update {MARKETPLACE_NAME} "
+        f"Tip: in Claude Code, run /plugin marketplace update {marketplace} "
         "to refresh the qluent plugin."
     )
 
@@ -149,16 +196,18 @@ def offer_claude_plugin_install(install_plugin: bool | None) -> None:
             echo_status("Claude Code CLI not detected. " + _manual_hint())
         return
 
-    if is_claude_plugin_installed():
-        if sync_claude_plugin():
-            echo_status(f"Claude Code plugin synced: {PLUGIN_ID}")
+    installed = installed_plugin_id()
+    if installed is not None:
+        if sync_claude_plugin(installed):
+            echo_status(f"Claude Code plugin synced: {installed}")
         else:
-            echo_status(_refresh_tip())
+            echo_status(_refresh_tip(installed))
         return
 
     if install_plugin is None and not click.confirm(
         "Install the qluent plugin in Claude Code?", default=True
     ):
         return
-    if install_claude_plugin():
-        echo_status(f"Claude Code plugin ready: {PLUGIN_ID}")
+    ready = install_claude_plugin()
+    if ready:
+        echo_status(f"Claude Code plugin ready: {ready}")

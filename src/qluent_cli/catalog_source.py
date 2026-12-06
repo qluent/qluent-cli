@@ -3,17 +3,15 @@
 
 `qluent catalog` on its own shows the vocabulary an agent authors plans
 against. These work on the catalog itself -- the document a project owner
-edits -- as a file: pull it, change it, check it, push it. That file can be a
-working copy on an owner's machine, or live in a repository and be checked in
-CI and pushed on merge.
+edits -- as a file: pull it, change it, check it, push it.
 
 A push names the catalog version the file was edited from, and the backend
 refuses it when that is no longer the live one. `pull` notes that version
 beside the CLI's config, so a push made later cannot undo a change someone
 saved in the app in between.
 
-The file is opaque here. The backend parses and validates it, so what a check
-in CI accepts is exactly what a push will accept.
+The file is opaque here. The backend parses and validates it, so what
+`validate` accepts is exactly what a push will accept.
 """
 
 from __future__ import annotations
@@ -44,8 +42,9 @@ _REMEDIATION_HINTS = {
         "`qluent config`) to an owner of this project."
     ),
     "CATALOG_NOT_MANAGED_FROM_REPOSITORY": (
-        "See docs/catalog-in-git.md, \"Getting started\", for handing the "
-        "catalog over. `qluent catalog pull` and `validate` work without it."
+        "This Qluent backend is too old to take a push from a file. `qluent "
+        "catalog pull` and `validate` work on it; the push has to wait for "
+        "the backend to be updated."
     ),
     "CATALOG_CONFLICT": (
         "Someone saved the catalog after the version this push was based on. "
@@ -230,9 +229,9 @@ def pull(output: str, as_json: bool) -> None:
         "file": output,
         "version_id": version_id,
         "from_build_config": bool(payload.get("from_build_config")),
-        # Whether the catalog is deployed from a repository. A file pulled
-        # outside that repository should then not be pushed: the next deploy
-        # would undo it.
+        # Only an older backend says true: there a catalog could be handed
+        # to a repository, and a push from a pulled file would be undone by
+        # that repository's next deploy.
         "managed_from_repository": bool(payload.get("managed_from_repository")),
     }
     version = f"version {version_id}" if version_id is not None else "no version yet"
@@ -579,9 +578,7 @@ def validate(ctx: click.Context, file: str, as_json: bool) -> None:
     default=None,
     help="The catalog version the file was edited from. The push is refused "
     "when that is no longer the live one. Defaults to the version `qluent "
-    "catalog pull` or `status` last found in the file; once the catalog is "
-    "managed from a repository, to whatever is live now, which is the last "
-    "push.",
+    "catalog pull` or `status` last found in the file.",
 )
 @click.option(
     "--allow-invalid",
@@ -616,13 +613,9 @@ def push(
         if not live.get("success", False):
             raise _fail(live, "could not read the catalog")
         live_version = live.get("version_id")
-        # A backend from before the handover existed does not say; it saved
-        # on the live version, so that is kept for it.
-        if live.get("managed_from_repository", True) or live_version is None:
-            # Managed from a repository, the file is the only place the
-            # catalog is changed, so what is live is the last push. And with
-            # no version at all there is nothing a push could undo.
-            base_version = live_version
+        if live_version is None:
+            # No catalog yet, so there is nothing a push could undo.
+            base_version = None
         else:
             base_version = _recall_base(project_uuid, file)
             if base_version is None:

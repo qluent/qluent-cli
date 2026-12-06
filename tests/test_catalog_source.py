@@ -567,31 +567,8 @@ def test_validate_without_a_file_points_at_pull(wired):
 # --- push -------------------------------------------------------------------
 
 
-def test_push_bases_itself_on_the_live_version(wired):
-    (wired / "query_catalog.yml").write_text(CATALOG)
-    # What is live is not what is being pushed, so this is a real save.
-    FakeClient.source = {
-        "success": True,
-        "section": CATALOG.replace("count_rows", "count_distinct"),
-        "version_id": 23,
-    }
-
-    result = CliRunner().invoke(cli, ["catalog", "push"])
-
-    assert result.exit_code == 0, result.output
-    assert "version 24 is live" in result.output
-    assert _saves() == [
-        {
-            "section": CATALOG,
-            "summary": "Push from qluent CLI",
-            "base_version_id": 23,
-            "allow_invalid": False,
-        }
-    ]
-
-
-# A project whose catalog the app owns: the editor saves it too, so a push
-# has to name the version its file was edited from.
+# The editor saves the catalog too, so a push has to name the version its
+# file was edited from.
 APP_OWNED = {
     "success": True,
     "section": CATALOG,
@@ -600,7 +577,7 @@ APP_OWNED = {
 }
 
 
-def test_pull_says_when_the_catalog_is_deployed_from_a_repository(wired):
+def test_pull_passes_on_an_older_backend_saying_a_repository_deploys_it(wired):
     FakeClient.source = {**APP_OWNED, "managed_from_repository": True}
 
     result = CliRunner().invoke(cli, ["catalog", "pull", "--json-output"])
@@ -728,18 +705,23 @@ def test_first_catalog_of_a_project_needs_no_version(wired):
     assert _saves()[0]["base_version_id"] is None
 
 
-def test_push_from_a_repository_is_based_on_what_is_live(wired):
-    # Managed from a repository, the file is the only writer: a version noted
-    # by an old pull on this machine must not get in a deploy's way.
-    managed = {**APP_OWNED, "managed_from_repository": True}
-    FakeClient.source = dict(managed)
-    assert CliRunner().invoke(cli, ["catalog", "pull"]).exit_code == 0
-    FakeClient.source = {**managed, "version_id": 30}
+def test_push_never_takes_the_live_version_as_its_base(wired):
+    # Whatever the backend says about a repository, and when it says nothing:
+    # basing a push on what is live would switch the conflict check off.
+    (wired / "query_catalog.yml").write_text(CATALOG)
+    for said in ({"managed_from_repository": True}, {}):
+        FakeClient.source = {
+            "success": True,
+            "section": CATALOG,
+            "version_id": 30,
+            **said,
+        }
 
-    result = CliRunner().invoke(cli, ["catalog", "push"])
+        result = CliRunner().invoke(cli, ["catalog", "push"])
 
-    assert result.exit_code == 0, result.output
-    assert _saves()[0]["base_version_id"] == 30
+        assert result.exit_code != 0
+        assert "Nothing was pushed" in result.output
+    assert _saves() == []
 
 
 def test_push_with_an_explicit_base_does_not_read_the_live_one(wired):
@@ -764,7 +746,7 @@ def test_push_summary_defaults_to_the_commit_and_fits_the_column(wired, monkeypa
         lambda path: "git 3ee8369: Count delivered orders instead of all orders placed",
     )
 
-    result = CliRunner().invoke(cli, ["catalog", "push"])
+    result = CliRunner().invoke(cli, ["catalog", "push", "--base-version", "23"])
 
     assert result.exit_code == 0, result.output
     summary = _saves()[0]["summary"]
@@ -779,7 +761,7 @@ def test_push_with_a_blank_summary_falls_back_to_the_commit(wired, monkeypatch):
         catalog_source, "_git_summary", lambda path: "git 3ee8369: Add orders"
     )
 
-    result = CliRunner().invoke(cli, ["catalog", "push", "--summary", "   "])
+    result = CliRunner().invoke(cli, ["catalog", "push", "--base-version", "23", "--summary", "   "])
 
     assert result.exit_code == 0, result.output
     assert _saves()[0]["summary"] == "git 3ee8369: Add orders"
@@ -789,7 +771,7 @@ def test_push_of_the_live_catalog_says_nothing_changed(wired):
     (wired / "query_catalog.yml").write_text(CATALOG)
     FakeClient.saved = {"success": True, "version_id": 23, "unchanged": True}
 
-    result = CliRunner().invoke(cli, ["catalog", "push"])
+    result = CliRunner().invoke(cli, ["catalog", "push", "--base-version", "23"])
 
     assert result.exit_code == 0
     assert "already the live catalog" in result.output
@@ -811,7 +793,7 @@ def test_push_conflict_fails_and_says_what_to_do(wired):
     assert "qluent catalog pull" in result.output
 
 
-def test_push_before_the_catalog_is_handed_over_says_how(wired):
+def test_push_to_a_backend_that_takes_none_from_a_file_says_so(wired):
     (wired / "query_catalog.yml").write_text(CATALOG)
     FakeClient.saved = {
         "success": False,
@@ -819,12 +801,12 @@ def test_push_before_the_catalog_is_handed_over_says_how(wired):
         "error": "This project's catalog is edited in the app.",
     }
 
-    result = CliRunner().invoke(cli, ["catalog", "push"])
+    result = CliRunner().invoke(cli, ["catalog", "push", "--base-version", "23"])
 
     assert result.exit_code != 0
     assert "CATALOG_NOT_MANAGED_FROM_REPOSITORY" in result.output
     assert "edited in the app" in result.output
-    assert "docs/catalog-in-git.md" in result.output
+    assert "too old to take a push" in result.output
 
 
 def test_push_of_an_invalid_catalog_fails_unless_allowed(wired):
@@ -835,13 +817,13 @@ def test_push_of_an_invalid_catalog_fails_unless_allowed(wired):
         "error": "The catalog has 1 validation problem(s) and was not saved: x",
     }
 
-    refused = CliRunner().invoke(cli, ["catalog", "push"])
+    refused = CliRunner().invoke(cli, ["catalog", "push", "--base-version", "23"])
     assert refused.exit_code != 0
     assert "--allow-invalid" in refused.output
     assert _saves()[0]["allow_invalid"] is False
 
     FakeClient.saved = {"success": True, "version_id": 24}
-    allowed = CliRunner().invoke(cli, ["catalog", "push", "--allow-invalid"])
+    allowed = CliRunner().invoke(cli, ["catalog", "push", "--base-version", "23", "--allow-invalid"])
     assert allowed.exit_code == 0, allowed.output
     assert _saves()[1]["allow_invalid"] is True
 

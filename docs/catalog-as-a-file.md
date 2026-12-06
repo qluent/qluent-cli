@@ -1,8 +1,8 @@
-# Changing the catalog from a file, without a repository
+# Changing the catalog from a file
 
 A project owner can change the query catalog from a file on their own machine:
-pull it, edit it (by hand or with a coding agent), check it, and push it. No
-repository and no CI are needed. The app's editor keeps working beside it.
+pull it, edit it (by hand or with a coding agent), check it, and push it. The
+app's editor keeps working beside it.
 
 ```bash
 qluent catalog pull                 # write the live catalog to query_catalog.yml
@@ -12,8 +12,8 @@ qluent catalog push --summary "Add average order value"
 ```
 
 The configured user (`QLUENT_USER_EMAIL`) must be an **owner** of the project,
-and the backend must be recent enough to accept a push for a catalog the app
-owns. An older one answers `CATALOG_NOT_MANAGED_FROM_REPOSITORY`.
+and the backend must be recent enough to accept a push from a file. An older
+one answers `CATALOG_NOT_MANAGED_FROM_REPOSITORY`.
 
 ## What keeps the app and the file from undoing each other
 
@@ -28,7 +28,8 @@ successful `push` notes the new one. The note is kept beside the CLI's config
 it by hand.
 
 A push of a file with no note is refused: nothing says what it was edited
-from, so it could undo a change it never saw.
+from, so it could undo a change it never saw. That includes a push from a
+machine that never pulled, such as a CI runner: there, pass `--base-version`.
 
 ## After a conflict
 
@@ -51,8 +52,3 @@ editor. An owner restores an earlier version in the app.
 The summary is what the history in the app shows for the version (54
 characters). Without `--summary` and outside a git repository every version
 is labelled "Push from qluent CLI".
-
-## With a repository instead
-
-When changes should be reviewed in pull requests and deployed from CI, see
-[catalog-in-git.md](catalog-in-git.md).

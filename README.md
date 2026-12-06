@@ -99,8 +99,8 @@ unit, grain, window, and provenance metadata to every metric value.
 
 ## Catalog as a file
 
-A project owner can change the query catalog as a file: on their own machine,
-or kept in a repository, reviewed in pull requests and deployed from CI:
+A project owner can change the query catalog as a file on their own machine.
+The app's editor keeps working beside it:
 
 ```bash
 qluent catalog pull       # write the live catalog to query_catalog.yml
@@ -111,10 +111,7 @@ qluent catalog validate   # check the file; exits 1 when it has problems
 qluent catalog push       # make the file the live catalog
 ```
 
-See [docs/catalog-without-a-repository.md](docs/catalog-without-a-repository.md)
-for working from your own machine, and
-[docs/catalog-in-git.md](docs/catalog-in-git.md) for a repository and a GitHub
-Actions workflow.
+See [docs/catalog-as-a-file.md](docs/catalog-as-a-file.md).
 
 ## MCP Server (Codex CLI, Cursor, Continue, Zed, Claude Code)
 

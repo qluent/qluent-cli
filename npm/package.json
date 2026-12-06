@@ -1,6 +1,6 @@
 {
   "name": "@qluent/cli",
-  "version": "0.1.28",
+  "version": "0.1.29",
   "description": "Install the Qluent CLI",
   "license": "UNLICENSED",
   "repository": {

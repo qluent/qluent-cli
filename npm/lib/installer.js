@@ -133,10 +133,15 @@ function download(url, destination, { env = process.env, redirectsRemaining = 5,
       response.on("data", (chunk) => {
         received += chunk.length;
         if (received > maxSize) {
+          // The first chunk can arrive before the async open completes.
+          // Wait for close before removing the file or notifying the caller.
+          file.once("close", () => {
+            fs.rm(destination, { force: true }, (error) => {
+              reject(error || new Error(`Download exceeded maximum size of ${maxSize} bytes`));
+            });
+          });
           response.destroy();
           file.destroy();
-          fs.rmSync(destination, { force: true });
-          reject(new Error(`Download exceeded maximum size of ${maxSize} bytes`));
         }
       });
 

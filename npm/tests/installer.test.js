@@ -196,7 +196,8 @@ test("assertSecureUrl accepts HTTPS and rejects HTTP by default", () => {
 // Size limit tests
 // ---------------------------------------------------------------------------
 
-test("download rejects when response exceeds maxSize", async () => {
+test("download rejects when response exceeds maxSize", async (t) => {
+  const createStream = t.mock.method(fs, "createWriteStream");
   const server = await createTestServer();
   const tempDir = makeTempDir();
   const dest = path.join(tempDir, "too-large");
@@ -212,6 +213,8 @@ test("download rejects when response exceeds maxSize", async () => {
       () => download(server.url + "/big", dest, { env: insecureEnv(), maxSize: 1024 }),
       /exceeded maximum size/
     );
+    // A pending open can recreate the file after an early unlink.
+    assert.equal(createStream.mock.calls[0].result.closed, true);
     // Partial file must be cleaned up
     assert.equal(fs.existsSync(dest), false);
   } finally {
